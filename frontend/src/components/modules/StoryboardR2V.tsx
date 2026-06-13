@@ -307,6 +307,8 @@ export default function StoryboardR2V() {
     // Flush all pending writes on unmount (e.g. user switches step tab)
     // so the last keystroke / param change isn't stranded in the debounce
     // window. All queues (workbench, prompt, field) drain in parallel.
+    // FIX: 同时乐观更新 projectStore，确保组件重新挂载时
+    // frameToShotNode 能读到最新的 action_description。
     useEffect(() => {
         const wbMap = workbenchPendingRef.current;
         const pMap = promptPendingRef.current;
@@ -314,6 +316,17 @@ export default function StoryboardR2V() {
         return () => {
             const projectId = currentProject?.id;
             if (!projectId) return;
+            // 乐观更新 store 中的 action_description，确保重新挂载时
+            // frameToShotNode 读到用户编辑的提示词
+            const proj = useProjectStore.getState().currentProject;
+            if (proj && proj.id === projectId && pMap.size > 0) {
+                const nextFrames = (proj.frames ?? []).map((f: any) => {
+                    const entry = pMap.get(f.id);
+                    if (entry) return { ...f, action_description: entry.prompt };
+                    return f;
+                });
+                useProjectStore.getState().updateProject(projectId, { frames: nextFrames });
+            }
             for (const [shotId, entry] of Array.from(wbMap.entries())) {
                 window.clearTimeout(entry.timer);
                 api.updateFrameWorkbench(projectId, shotId, entry.patch).catch(() => {});

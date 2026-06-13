@@ -17,7 +17,7 @@
  *   · Per-project toast surfaces success/error across the long round-trip
  *     (asset generation can take 20-60s).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Sparkles, Loader2, Check, RefreshCw, Wand2, Palette, Star } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -224,10 +224,18 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
     // open) so the user's in-flight edits aren't clobbered if they happen
     // to flip the modal closed and back. Clearing happens via the reset
     // button or kind/entity switch.
+    // Priority: saved custom_prompt > default template
+    // Also restore selected_template for characters
     useEffect(() => {
         if (!isOpen || !entity || !kind) return;
         if (lastSeededEntityId.current !== entity.id) {
-            setPrompt(buildTemplate(kind, entity, selectedTemplate));
+            // Restore saved template for characters
+            if (kind === "character" && entity?.selected_template) {
+                setSelectedTemplate(entity.selected_template as CharacterTemplate);
+            }
+            // Restore saved prompt or generate default from template
+            const savedPrompt = entity?.custom_prompt;
+            setPrompt(savedPrompt && savedPrompt.trim() ? savedPrompt : buildTemplate(kind, entity, selectedTemplate));
             setPromptDirty(false);
             lastSeededEntityId.current = entity.id;
         }
@@ -237,6 +245,21 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
     useEffect(() => {
         api.getStylePresets().then((res: any) => setPresets(res?.presets || res || [])).catch(() => {});
     }, []);
+
+    // Save prompt on close (if dirty) so user edits are preserved without generating
+    // MUST be defined before any conditional return to satisfy React Hook rules
+    const handleClose = useCallback(() => {
+        if (promptDirty && entity && kind && currentProject) {
+            api.saveAssetPrompt(
+                currentProject.id,
+                entity.id,
+                kind,
+                prompt.trim(),
+                kind === "character" ? selectedTemplate : undefined,
+            ).catch(() => { /* silent — best-effort save */ });
+        }
+        onClose();
+    }, [promptDirty, entity, kind, currentProject, prompt, selectedTemplate, onClose]);
 
     if (!isOpen || !kind || !entity || !currentProject) return null;
 
@@ -318,7 +341,8 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
                 [applyStyle ? styleNegative : "", getTemplateNegative(kind, selectedTemplate)].filter(Boolean).join(", "),
                 effectiveBatchSize,
                 modelOverride || currentProject.model_settings?.t2i_model,
-                aspectRatioOverride || undefined,
+                effectiveAspectRatio,
+                selectedTemplate,
             );
 
             const taskId = (resp as any)?._task_id;
@@ -417,7 +441,7 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
                 exit={{ opacity: 0 }}
                 className="fixed inset-0 z-[100] bg-overlay backdrop-blur-sm grid place-items-center p-4"
                 onMouseDown={(e) => { overlayMouseDown.current = e.target === e.currentTarget; }}
-                onMouseUp={(e) => { if (overlayMouseDown.current && e.target === e.currentTarget) onClose(); overlayMouseDown.current = false; }}
+                onMouseUp={(e) => { if (overlayMouseDown.current && e.target === e.currentTarget) handleClose(); overlayMouseDown.current = false; }}
             >
                 <motion.div
                     initial={{ scale: 0.96, opacity: 0 }}
@@ -440,7 +464,7 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
                                 <h2 className="text-display font-medium text-foreground truncate">{entity.name}</h2>
                             </div>
                         </div>
-                        <button onClick={onClose} aria-label={t("close")} className="p-1.5 rounded-lg hover:bg-hover-bg text-text-muted hover:text-foreground transition-colors">
+                        <button onClick={handleClose} aria-label={t("close")} className="p-1.5 rounded-lg hover:bg-hover-bg text-text-muted hover:text-foreground transition-colors">
                             <X size={15} />
                         </button>
                     </header>
@@ -840,7 +864,7 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
                                         return (
                                             <div
                                                 key={v.id}
-                                                className={`relative rounded-lg overflow-hidden border-2 transition-all break-inside-avoid group ${
+                                                className={`hover-group relative rounded-lg overflow-hidden border-2 transition-all break-inside-avoid group ${
                                                     isSelected
                                                         ? accent.variantSelected
                                                         : "border-glass-border hover:border-white/30"
@@ -857,17 +881,17 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
                                                 {/* Favorite star */}
                                                 <button
                                                     onClick={(e) => { e.stopPropagation(); handleToggleFavorite(v.id, !!v.is_favorited); }}
-                                                    className={`absolute top-1.5 left-1.5 p-1 rounded-full transition-all ${
+                                                    className={`absolute top-1.5 left-1.5 z-10 p-1 rounded-full transition-all ${
                                                         v.is_favorited
                                                             ? "bg-amber-500/30 text-amber-300"
-                                                            : "bg-black/40 text-white/50 opacity-0 group-hover:opacity-100"
+                                                            : "hover-reveal bg-black/40 text-white/50 opacity-0 pointer-events-none transition-opacity"
                                                     }`}
                                                 >
                                                     <Star size={12} className={v.is_favorited ? "fill-amber-300" : ""} />
                                                 </button>
                                                 {/* Selected badge */}
                                                 {isSelected && (
-                                                    <div className={`absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-white shadow-md ${accent.selectBadge}`}>
+                                                    <div className={`absolute top-1.5 right-1.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full text-white shadow-md ${accent.selectBadge}`}>
                                                         <Check size={12} strokeWidth={2.6} />
                                                     </div>
                                                 )}
@@ -875,7 +899,7 @@ export default function CastWorkbenchModal({ isOpen, kind, entityId, onClose }: 
                                                 {!isSelected && (
                                                     <div
                                                         onClick={() => handleSelectVariant(v.id)}
-                                                        className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer pt-6 pb-1.5"
+                                                        className="hover-reveal absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/60 to-transparent opacity-0 pointer-events-none transition-opacity cursor-pointer pt-6 pb-1.5"
                                                     >
                                                         <p className="w-full text-center text-[10px] uppercase tracking-[0.16em] text-white font-mono">
                                                             {t("clickToSelect")}

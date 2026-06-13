@@ -180,9 +180,11 @@ export function frameToShotNode(
     const inFlightTask = frameTasks.find((t: any) =>
         t.status === "pending" || t.status === "processing"
     );
-    const latestCompleted = frameTasks.find((t: any) =>
-        t.status === "completed" && t.video_url
-    );
+    // FIX: 按 created_at 降序取最新完成的视频，而不是数组中第一个。
+    // 确保 StoryBoard 刷新后 hero 展示的是用户最近一次生成的视频。
+    const latestCompleted = [...frameTasks]
+        .filter((t: any) => t.status === "completed" && t.video_url)
+        .sort((a: any, b: any) => b.created_at - a.created_at)[0];
 
     let videoStatus: "pending" | "processing" | "completed" | "failed" | undefined;
     let videoUrl: string | undefined = frame.dubbed_video_url || frame.video_url || undefined;
@@ -200,7 +202,10 @@ export function frameToShotNode(
 
     return migrateShotNode({
         id: frame.id,
-        prompt: frame.visual_description || frame.action_description || "",
+        // FIX: action_description（用户手动编辑的提示词）优先于
+        // visual_description（AI 生成的默认描述）。只有用户从未编辑过
+        // 或清空了提示词时，才回退到 visual_description。
+        prompt: frame.action_description || frame.visual_description || "",
         tabMode: (frame.workbench_tab_mode as "t2i_i2v" | "direct_r2v" | undefined) ?? defaultTabMode,
         videoUrl,
         videoStatus,

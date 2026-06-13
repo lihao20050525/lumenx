@@ -212,10 +212,18 @@ body {
   to   { opacity: 1; transform: scale(1); }
 }
 
-/* Respect reduced-motion preference: kill all custom animations.
-   The above transitions still apply (CSS transitions on hover etc
-   are kept), but the orchestrated entrance keyframes go away for
-   users who asked for no motion. */
+/* ─── Hover-group and Hover-reveal Utilities ─── */
+.hover-group {
+  position: relative;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+.hover-group:hover .hover-reveal {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+/* Respect reduced-motion preference: kill all custom animations. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

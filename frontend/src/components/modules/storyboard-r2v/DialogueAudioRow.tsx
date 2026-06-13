@@ -4,7 +4,7 @@ import { Play, Pause, Loader2, AlertCircle, Mic, Film, Undo2, Crosshair, Chevron
 import { useTranslations } from "next-intl";
 import { AnimatePresence, motion } from "framer-motion";
 import { api } from "@/lib/api";
-import { getAssetUrl } from "@/lib/utils";
+import { getAssetUrl, getAssetUrlWithTimestamp } from "@/lib/utils";
 
 interface DialogueAudioRowProps {
     scriptId: string;
@@ -38,6 +38,20 @@ const EMOTION_CHIPS = [
     "gentle",
     "serious",
 ] as const;
+
+/** Map emotion chip key → Chinese natural-language TTS instruction.
+ *  CosyVoice v3 / Qwen3-TTS expect natural language, not single-word tags.
+ */
+const EMOTION_INSTRUCTION_MAP: Record<string, string> = {
+    neutral:  "情绪：中性，语气平稳",
+    happy:    "情绪：开心，语气欢快明亮",
+    sad:      "情绪：悲伤，语气低沉哽咽",
+    angry:    "情绪：愤怒，语气激烈大声呵斥",
+    surprised:"情绪：惊讶，语气夸张突然",
+    calm:     "情绪：冷静，语气从容沉稳",
+    gentle:   "情绪：温柔，语气轻柔缓慢",
+    serious:  "情绪：严肃，语气沉重坚定",
+};
 
 export default function DialogueAudioRow({
     scriptId,
@@ -190,15 +204,16 @@ function DialogueWorkbenchModal({
     const [previewing, setPreviewing] = useState(false);
     const [applying, setApplying] = useState(false);
     const [reverting, setReverting] = useState(false);
-
+    const [voiceSupportsInstruction, setVoiceSupportsInstruction] = useState<boolean | null>(null);
+    
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
 
     const instructions = useMemo(() => {
-        const chip = EMOTION_CHIPS.includes(emotion as any) ? emotion : "";
+        const chipInstruction = EMOTION_INSTRUCTION_MAP[emotion] || "";
         const free = freeText.trim();
-        if (chip && free) return `${chip}; ${free}`;
-        return chip || free || undefined;
+        if (chipInstruction && free) return `${chipInstruction}；${free}`;
+        return chipInstruction || free || undefined;
     }, [emotion, freeText]);
 
     const canDub = !!(audioUrl && videoUrl && videoTaskId && onPreviewDub);
@@ -212,6 +227,20 @@ function DialogueWorkbenchModal({
         if (isOpen) { setError(null); }
     }, [isOpen]);
     useEffect(() => { return () => { audioRef.current?.pause(); }; }, []);
+    
+    // Resolve whether current voice supports instructions (emotion control)
+    useEffect(() => {
+        if (!isOpen || !voiceId) { setVoiceSupportsInstruction(null); return; }
+        let cancelled = false;
+        api.getVoices().then((voices) => {
+            if (cancelled) return;
+            const match = voices.find((v) => v.id === voiceId);
+            setVoiceSupportsInstruction(match?.supports_instruction ?? false);
+        }).catch(() => {
+            if (!cancelled) setVoiceSupportsInstruction(null);
+        });
+        return () => { cancelled = true; };
+    }, [isOpen, voiceId]);
 
     const handleSaveDialogue = () => {
         if (onUpdateDialogue && dialogueDraft.trim() !== (dialogue || "").trim()) {
@@ -226,7 +255,8 @@ function DialogueWorkbenchModal({
             setPlaying(false);
             return;
         }
-        const audio = new Audio(getAssetUrl(audioUrl));
+        // Add timestamp to bust browser cache when audio file is regenerated
+        const audio = new Audio(getAssetUrlWithTimestamp(audioUrl, Date.now()));
         audio.onended = () => { setPlaying(false); audioRef.current = null; };
         audio.onerror = () => { setPlaying(false); setError(t("playFailed")); };
         audioRef.current = audio;
@@ -240,7 +270,7 @@ function DialogueWorkbenchModal({
         setError(null);
         setBusy(true);
         try {
-            const result = await api.generateLineAudio(scriptId, frameId, 1.0, 1.0, 50, instructions);
+            const result = await api.generateLineAudio(scriptId, frameId, 1.0, 1.0, 50, instructions, voiceId);
             const updatedFrame = result?.frames?.find((f: any) => f.id === frameId);
             if (updatedFrame?.audio_error) {
                 setError(updatedFrame.audio_error);
@@ -362,6 +392,12 @@ function DialogueWorkbenchModal({
                             <section className="space-y-2">
                                 <div className="flex items-center gap-2">
                                     <span className="text-[12px] font-medium text-text-secondary">② 情绪与生成</span>
+                                    {voiceSupportsInstruction === false && voiceId && (
+                                        <span className="text-[10px] text-amber-400 flex items-center gap-1">
+                                            <AlertCircle size={10} />
+                                            当前音色不支持情绪控制，请更换支持指令的音色（带 instr 标签）
+                                        </span>
+                                    )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1">
                                     {EMOTION_CHIPS.map((chip) => (

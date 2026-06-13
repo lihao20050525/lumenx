@@ -469,7 +469,7 @@ export const api = {
         return response.json();
     },
 
-    generateAsset: async (scriptId: string, assetId: string, assetType: string, stylePreset: string, stylePrompt?: string, generationType: string = "all", prompt: string = "", applyStyle: boolean = true, negativePrompt: string = "", batchSize: number = 1, modelName?: string, aspectRatio?: string) => {
+    generateAsset: async (scriptId: string, assetId: string, assetType: string, stylePreset: string, stylePrompt?: string, generationType: string = "all", prompt: string = "", applyStyle: boolean = true, negativePrompt: string = "", batchSize: number = 1, modelName?: string, aspectRatio?: string, selectedTemplate?: string) => {
         const res = await axios.post(`${API_URL}/projects/${scriptId}/assets/generate`, {
             asset_id: assetId,
             asset_type: assetType,
@@ -482,6 +482,17 @@ export const api = {
             batch_size: batchSize,
             model_name: modelName,
             aspect_ratio: aspectRatio,
+            selected_template: selectedTemplate,
+        });
+        return res.data;
+    },
+
+    saveAssetPrompt: async (scriptId: string, assetId: string, assetType: string, customPrompt: string, selectedTemplate?: string) => {
+        const res = await axios.post(`${API_URL}/projects/${scriptId}/assets/save_prompt`, {
+            asset_id: assetId,
+            asset_type: assetType,
+            custom_prompt: customPrompt,
+            selected_template: selectedTemplate,
         });
         return res.data;
     },
@@ -984,11 +995,12 @@ export const api = {
         pitch: number,
         volume: number = 50,
         instructions?: string,
+        voiceId?: string,
     ) => {
         const response = await fetch(`${API_URL}/projects/${scriptId}/frames/${frameId}/audio`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ speed, pitch, volume, instructions: instructions || null }),
+            body: JSON.stringify({ speed, pitch, volume, instructions: instructions || null, voice_id: voiceId || null }),
         });
         if (!response.ok) throw new Error("Failed to generate line audio");
         return response.json();

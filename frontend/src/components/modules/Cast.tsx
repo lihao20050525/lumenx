@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Users, MapPin, Box, AlertTriangle, Sparkles, Plus, Upload, X, Loader2, Play, Pause, Volume2, Wand2, Layers, Maximize2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useProjectStore } from "@/store/projectStore";
+import { toast } from "@/store/toastStore";
 import { api } from "@/lib/api";
 import { getAssetUrl } from "@/lib/utils";
 import { useLightbox } from "@/components/shared/preview/LightboxProvider";
@@ -705,11 +706,15 @@ function CastCard({ item, onOpenWorkbench }: { item: CastItem; onOpenWorkbench?:
     const handleApplyVoice = async (newVoiceId: string, newVoiceName: string) => {
         if (!currentProject || !character) return;
         try {
-            const updated = await api.bindVoice(currentProject.id, character.id, newVoiceId, newVoiceName);
-            // Backend returns the updated script - sync to store
-            updateProject(currentProject.id, updated);
-        } catch (e) {
+            await api.bindVoice(currentProject.id, character.id, newVoiceId, newVoiceName);
+            // Fetch fresh project data so series-shared character mutations
+            // (which are persisted on the series side) are reflected.
+            const fresh = await api.getProject(currentProject.id);
+            updateProject(currentProject.id, fresh);
+            toast.success(t("voiceBindSuccess"), { body: `${character.name} → ${newVoiceName}` });
+        } catch (e: any) {
             console.error("Failed to bind voice:", e);
+            toast.error(t("voiceBindFailed"), { body: e?.message || "Unknown error" });
         }
     };
 
@@ -818,7 +823,7 @@ function CastCard({ item, onOpenWorkbench }: { item: CastItem; onOpenWorkbench?:
     return (
         <>
             <div
-                className={`group/cast-card relative flex flex-col gap-2 ${cardRadius} border border-glass-border bg-glass p-2 transition-[border-color,background-color] duration-fast ease-out-quart hover:border-white/15`}
+                className={`hover-group group/cast-card group relative flex flex-col gap-2 ${cardRadius} border border-glass-border bg-glass p-2 transition-[border-color,background-color] duration-fast ease-out-quart hover:border-white/15`}
             >
                 {/* Kind chip — top-right, near-mono. Sits on TOP of the thumb
                     so it works for both empty and ready states without
@@ -826,10 +831,10 @@ function CastCard({ item, onOpenWorkbench }: { item: CastItem; onOpenWorkbench?:
                 <span className="absolute top-2.5 right-2.5 z-10 pointer-events-none inline-flex items-center rounded-sm border border-white/10 bg-black/40 px-1.5 py-[1px] font-mono text-[8.5px] uppercase tracking-[0.18em] text-text-muted backdrop-blur-sm">
                     {k.chipLabel}
                 </span>
-                {/* Hover hairline accent — single top edge, animated on group-hover */}
+                {/* Hover hairline accent — single top edge, animated on hover */}
                 <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-2 top-0 h-px opacity-0 group-hover/cast-card:opacity-100 transition-opacity"
+                    className="hover-reveal pointer-events-none absolute inset-x-2 top-0 h-px opacity-0 transition-opacity duration-fast"
                     style={{ background: k.hoverAccent }}
                 />
                 <div
@@ -846,7 +851,7 @@ function CastCard({ item, onOpenWorkbench }: { item: CastItem; onOpenWorkbench?:
                                 }}
                                 aria-label="放大查看"
                                 title="放大查看"
-                                className="absolute left-1.5 top-1.5 z-10 grid h-6 w-6 place-items-center rounded bg-black/55 text-white/80 backdrop-blur opacity-0 group-hover/cast-card:opacity-100 transition-opacity hover:bg-black/75"
+                                className="hover-reveal absolute left-1.5 top-1.5 z-10 grid h-6 w-6 place-items-center rounded bg-black/55 text-white/80 backdrop-blur opacity-0 pointer-events-none transition-opacity hover:bg-black/75"
                             >
                                 <Maximize2 size={11} />
                             </button>
@@ -897,7 +902,7 @@ function CastCard({ item, onOpenWorkbench }: { item: CastItem; onOpenWorkbench?:
                     Bound state: 🔊 voice_name + ▶ inline preview + ▼ open picker.
                     Unbound state: 🔊 + 添加音色 (clickable, opens picker). */}
                 {item.kind === "character" && (
-                    <div className="flex items-center gap-1 px-0.5 opacity-0 group-hover/cast-card:opacity-100 transition-opacity">
+                    <div className="hover-reveal relative z-10 flex items-center gap-1 px-0.5 opacity-0 pointer-events-none transition-opacity duration-fast">
                         <button
                             onClick={(e) => { e.stopPropagation(); setPickerOpen(true); }}
                             className="flex-1 inline-flex items-center gap-1.5 rounded-md border border-glass-border bg-black/30 px-2 py-1 text-[10px] text-text-secondary hover:border-white/20 hover:text-foreground transition-colors min-w-0"
@@ -929,7 +934,7 @@ function CastCard({ item, onOpenWorkbench }: { item: CastItem; onOpenWorkbench?:
                 {item.kind === "character" && currentProject?.series_id && (
                     <button
                         onClick={() => setHistoryOpen(true)}
-                        className="absolute top-1 right-1 p-1 rounded bg-overlay/0 text-text-muted opacity-0 group-hover/cast-card:opacity-100 hover:text-foreground hover:bg-overlay transition-all"
+                        className="hover-reveal absolute top-1 right-1 p-1 rounded bg-overlay/0 text-text-muted opacity-0 pointer-events-none hover:text-foreground hover:bg-overlay transition-all"
                         title={t("viewHistory")}
                     >
                         <Sparkles size={11} />
