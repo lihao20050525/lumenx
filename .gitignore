@@ -132,3 +132,7 @@ docs/plans/*
 .gstack/
 docs/agents/
 frontend/docs/
+
+ai_modifications.log
+.codebuddy/
+.qoder/
