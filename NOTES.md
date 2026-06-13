@@ -32,8 +32,45 @@
 - 包管理器：**npm**（已从 yarn 切换，yarn.lock 已删除）
 - 推荐镜像源：`https://registry.npmmirror.com`（阿里公共镜像）
 - 原内部源 `registry.anpm.alibaba-inc.com` 需要内网环境，外网无法访问
-- `frontend/package-lock.json` 不提交到 Git（每次 `npm install` 自动生成）
+- `frontend/package-lock.json` 建议提交（锁定依赖版本，新 clone 可直接 `npm install`）
 - 启动命令：`npm install && npm run dev`
+
+### package-lock.json 内网 resolved 地址导致安装超时（2026-06-13）
+
+**现象**：`npm install` 报 `ETIMEDOUT`，请求 URL 指向 `registry.anpm.alibaba-inc.com`（例如 `@formatjs/icu-skeleton-parser`），即使 `npm config get registry` 已改为 `npmmirror.com` 也无效。
+
+**根因**：仓库中存在旧的 `package-lock.json`，里面每个包的 `resolved` 字段被写死为阿里内网镜像地址 `https://registry.anpm.alibaba-inc.com/...`。npm 下载 tarball 时**优先使用 lock 文件里写死的 resolved URL**，绕过了 `registry` 配置。外网环境下无法访问 `59.82.113.244:443`，于是超时。
+
+**修复步骤**（在 `frontend/` 目录下执行）：
+
+```bash
+# 1. 清理 lock、node_modules 和构建缓存
+rm -rf node_modules package-lock.json .next
+npm cache clean --force
+
+# 2. 确认 registry（写入用户级 ~/.npmrc 最稳，避免每次会话重新配置）
+npm config get registry            # 应为 https://registry.npmmirror.com
+# 如需设置：npm config set registry https://registry.npmmirror.com
+
+# 3. 基于新 registry 重新生成 lock 并安装
+npm install                        # 基于 npmmirror 重新解析 resolved URL
+npm run dev                        # 启动 http://localhost:3008
+```
+
+**推荐持久化配置（~/.npmrc）**：
+
+```
+registry=https://registry.npmmirror.com
+strict-ssl=false
+```
+
+写入到用户家目录后，对所有新项目、下次重新 clone 的项目都会生效，不需要每次手动 `npm config set`。
+
+**防止再次踩坑**：
+
+1. 若 clone 后首次 `npm install` 失败且 URL 中包含 `anpm.alibaba-inc.com`，多半是 lock 文件残留了内网 resolved，删掉 lock 重装即可。
+2. 不要把写死内网镜像的 `package-lock.json` 提交到 Git（本项目已在 `npm 配置` 节声明不提交）。
+3. Windows PowerShell 下配置镜像用 `npm config`（持久化）优于临时环境变量，避免 shell 语法差异导致配置不落地。
 
 ---
 
@@ -43,16 +80,16 @@
 
 | 文件/目录 | 原因 |
 |----------|------|
-| `frontend/package-lock.json` | npm install 自动生成，无需版本控制 |
 | `frontend/yarn.lock` | 项目已切换到 npm，不再使用 yarn |
 | `.agents/`、`.codebuddy/`、`.qoder/` | AI 工具工作目录，已在 .gitignore 中忽略 |
-| `ai_modifications.log` | 已改为提交跟踪（见下方说明） |
+| `ai_modifications.log` | 已改用 `ai_modifications.md` 记录 |
 
 ### 需要提交的文件
 
 | 文件 | 说明 |
 |------|------|
-| `ai_modifications.log` | AI 修改变更日志，记录每次 AI 修改的详细内容 |
+| `ai_modifications.md` | AI 修改变更日志，记录每次 AI 修改的详细内容 |
+| `frontend/package-lock.json` | 锁定依赖版本，新 clone 可直接 `npm install` |
 
 ---
 
@@ -72,7 +109,7 @@
 
 ## 变更日志索引
 
-所有 AI 修改的详细记录见 `ai_modifications.log`，包含以下主要修改：
+所有 AI 修改的详细记录见 `ai_modifications.md`，包含以下主要修改：
 
 1. 音频/视频配音合并超时修复（-shortest 参数）
 2. 系列项目资产生成 404 修复

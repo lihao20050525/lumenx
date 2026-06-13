@@ -78,7 +78,6 @@ frontend/.vercel
 
 # Logs
 *.log
-!ai_modifications.log
 logs/
 .lumen-x/
 
