@@ -155,6 +155,15 @@ class AudioGenerator:
             logger.warning(f"No voice_id for character {character.name}, cannot generate audio")
             return frame
 
+        # Warn when instructions are provided but voice doesn't support them
+        if instructions and not self.tts._voice_supports_instruction(character.voice_id):
+            logger.warning(
+                f"Voice '{character.voice_id}' does not support instructions; "
+                f"emotion/tone hint will be ignored. "
+                f"Consider switching to a voice with `supports_instruction=True` "
+                f"(e.g. CosyVoice v3 or Qwen3 instruct voices)."
+            )
+
         return self._real_generate_dialogue(
             frame, character, text, speed, pitch, volume,
             instructions=instructions,

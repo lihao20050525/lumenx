@@ -308,6 +308,11 @@ class Character(BaseModel):
     # audio (PR-3h); 'design' = voice generated from text prompt (PR-3i).
     # Picker modal Tabs filter by this field (Q15.5 B).
     voice_origin: str = Field("system", description="Voice source: 'system' | 'clone' | 'design'")
+    
+    # Cast Workbench: saved user preferences for prompt/template
+    custom_prompt: Optional[str] = Field(None, description="User-edited prompt for image generation (saved on generate)")
+    selected_template: Optional[str] = Field(None, description="Selected composition template (e.g. 'simple', 'detailed')")
+    
     locked: bool = Field(False, description="Whether this asset is locked from regeneration")
     status: GenerationStatus = GenerationStatus.PENDING
 
@@ -324,6 +329,8 @@ class Scene(BaseModel):
     # Video Assets (New for R2V)
     video_assets: List[VideoTask] = Field(default_factory=list, description="Generated reference videos for this scene")
     video_prompt: Optional[str] = Field(None, description="Prompt used for video generation")
+    
+    custom_prompt: Optional[str] = Field(None, description="User-edited prompt for image generation (saved on generate)")
     
     locked: bool = Field(False, description="Whether this asset is locked from regeneration")
     status: GenerationStatus = GenerationStatus.PENDING
@@ -342,6 +349,8 @@ class Prop(BaseModel):
     # Video Assets (New for R2V)
     video_assets: List[VideoTask] = Field(default_factory=list, description="Generated reference videos for this prop")
     video_prompt: Optional[str] = Field(None, description="Prompt used for video generation")
+    
+    custom_prompt: Optional[str] = Field(None, description="User-edited prompt for image generation (saved on generate)")
     
     locked: bool = Field(False, description="Whether this asset is locked from regeneration")
     status: GenerationStatus = GenerationStatus.PENDING

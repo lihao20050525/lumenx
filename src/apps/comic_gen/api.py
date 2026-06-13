@@ -167,6 +167,7 @@ class GenerateAssetRequest(BaseModel):
     batch_size: int = 1
     model_name: Optional[str] = None
     aspect_ratio: Optional[str] = None
+    selected_template: Optional[str] = None  # Cast Workbench: selected composition template
 
 class ToggleLockRequest(BaseModel):
     asset_id: str
@@ -306,7 +307,7 @@ def upload_asset(
             oss_url = f"uploads/{filename}"  # Fallback to local path
         
         # 3. Update asset with new variant
-        updated_script = pipeline.add_uploaded_asset_variant(
+        pipeline.add_uploaded_asset_variant(
             script_id=script_id,
             asset_type=asset_type,
             asset_id=asset_id,
@@ -318,7 +319,7 @@ def upload_asset(
         if not updated_script:
             raise HTTPException(status_code=404, detail="Script or asset not found")
         
-        return signed_response(updated_script)
+        return get_project(script_id)
         
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -333,7 +334,7 @@ class CreateProjectRequest(BaseModel):
     workflow_mode: str = "r2v"  # "r2v" (default) or "i2v_legacy"
 
 
-@app.post("/projects", response_model=Script)
+@app.post("/projects")
 async def create_project(request: CreateProjectRequest, skip_analysis: bool = False):
     """Creates a new project from a novel text."""
     # Run in thread pool to avoid blocking event loop during LLM analysis (Python 3.8 compatible)
@@ -354,7 +355,7 @@ class UpdateScriptTextRequest(BaseModel):
     text: str
 
 
-@app.put("/projects/{script_id}/text", response_model=Script)
+@app.put("/projects/{script_id}/text")
 def update_script_text(script_id: str, request: UpdateScriptTextRequest):
     """Persist `original_text` without re-parsing entities.
 
@@ -368,10 +369,10 @@ def update_script_text(script_id: str, request: UpdateScriptTextRequest):
     script.original_text = request.text or ""
     script.updated_at = time.time()
     pipeline._save_data()
-    return signed_response(script)
+    return get_project(script_id)
 
 
-@app.put("/projects/{script_id}/reparse", response_model=Script)
+@app.put("/projects/{script_id}/reparse")
 async def reparse_project(script_id: str, request: ReparseProjectRequest):
     """Re-parses the text for an existing project, replacing all entities."""
     try:
@@ -1290,7 +1291,7 @@ def reconcile_apply(script_id: str, request: ApplyReconcileRequest):
     pipeline.series_store[series.id] = series
     pipeline._save_data()
     pipeline._save_series_data()
-    return signed_response(script)
+    return get_project(script_id)
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1600,7 +1601,7 @@ def update_next_episode_hook(script_id: str, payload: dict):
     return {"hook": script.next_hook_cache, "stale": False}
 
 
-@app.post("/projects/{script_id}/sync_descriptions", response_model=Script)
+@app.post("/projects/{script_id}/sync_descriptions")
 def sync_descriptions(script_id: str):
     """
     Syncs entity descriptions from Script module to Assets module.
@@ -1611,8 +1612,8 @@ def sync_descriptions(script_id: str):
     Note: This only syncs descriptions; generated images/videos are preserved.
     """
     try:
-        updated_script = pipeline.sync_descriptions_from_script_entities(script_id)
-        return signed_response(updated_script)
+        pipeline.sync_descriptions_from_script_entities(script_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1623,23 +1624,23 @@ class AddCharacterRequest(BaseModel):
     name: str
     description: str
 
-@app.post("/projects/{script_id}/characters", response_model=Script)
+@app.post("/projects/{script_id}/characters")
 def add_character(script_id: str, request: AddCharacterRequest):
     """Adds a new character."""
     try:
-        updated_script = pipeline.add_character(script_id, request.name, request.description)
-        return signed_response(updated_script)
+        pipeline.add_character(script_id, request.name, request.description)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.delete("/projects/{script_id}/characters/{char_id}", response_model=Script)
+@app.delete("/projects/{script_id}/characters/{char_id}")
 def delete_character(script_id: str, char_id: str):
     """Deletes a character."""
     try:
-        updated_script = pipeline.delete_character(script_id, char_id)
-        return signed_response(updated_script)
+        pipeline.delete_character(script_id, char_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1649,23 +1650,23 @@ class AddSceneRequest(BaseModel):
     name: str
     description: str
 
-@app.post("/projects/{script_id}/scenes", response_model=Script)
+@app.post("/projects/{script_id}/scenes")
 def add_scene(script_id: str, request: AddSceneRequest):
     """Adds a new scene."""
     try:
-        updated_script = pipeline.add_scene(script_id, request.name, request.description)
-        return signed_response(updated_script)
+        pipeline.add_scene(script_id, request.name, request.description)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.delete("/projects/{script_id}/scenes/{scene_id}", response_model=Script)
+@app.delete("/projects/{script_id}/scenes/{scene_id}")
 def delete_scene(script_id: str, scene_id: str):
     """Deletes a scene."""
     try:
-        updated_script = pipeline.delete_scene(script_id, scene_id)
-        return signed_response(updated_script)
+        pipeline.delete_scene(script_id, scene_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1676,23 +1677,23 @@ class UpdateStyleRequest(BaseModel):
     style_prompt: Optional[str] = None
 
 
-@app.patch("/projects/{script_id}/style", response_model=Script)
+@app.patch("/projects/{script_id}/style")
 def update_project_style(script_id: str, request: UpdateStyleRequest):
     """Updates the global style settings for a project."""
     try:
-        updated_script = pipeline.update_project_style(
+        pipeline.update_project_style(
             script_id,
             request.style_preset,
             request.style_prompt
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/projects/{script_id}/generate_assets", response_model=Script)
+@app.post("/projects/{script_id}/generate_assets")
 def generate_assets(script_id: str, background_tasks: BackgroundTasks):
     """Triggers asset generation."""
     script = pipeline.get_script(script_id)
@@ -1706,8 +1707,8 @@ def generate_assets(script_id: str, background_tasks: BackgroundTasks):
     # Given the mock nature, it's fast.
 
     try:
-        updated_script = pipeline.generate_assets(script_id)
-        return signed_response(updated_script)
+        pipeline.generate_assets(script_id)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1765,8 +1766,8 @@ def analyze_to_storyboard(script_id: str, request: AnalyzeToStoryboardRequest):
     Replaces existing frames with newly generated ones.
     """
     try:
-        updated_script = pipeline.analyze_text_to_frames(script_id, request.text)
-        return signed_response(updated_script)
+        pipeline.analyze_text_to_frames(script_id, request.text)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1839,34 +1840,34 @@ def refine_storyboard_batch(script_id: str):
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@app.post("/projects/{script_id}/generate_storyboard", response_model=Script)
+@app.post("/projects/{script_id}/generate_storyboard")
 def generate_storyboard(script_id: str):
     """Triggers storyboard generation."""
     try:
-        updated_script = pipeline.generate_storyboard(script_id)
-        return signed_response(updated_script)
+        pipeline.generate_storyboard(script_id)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 
-@app.post("/projects/{script_id}/generate_video", response_model=Script)
+@app.post("/projects/{script_id}/generate_video")
 def generate_video(script_id: str):
     """Triggers video generation."""
     try:
-        updated_script = pipeline.generate_video(script_id)
-        return signed_response(updated_script)
+        pipeline.generate_video(script_id)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 
-@app.post("/projects/{script_id}/generate_audio", response_model=Script)
+@app.post("/projects/{script_id}/generate_audio")
 def generate_audio(script_id: str):
     """Triggers audio generation."""
     try:
-        updated_script = pipeline.generate_audio(script_id)
-        return signed_response(updated_script)
+        pipeline.generate_audio(script_id)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2088,6 +2089,7 @@ def generate_single_asset(script_id: str, request: GenerateAssetRequest, backgro
             request.batch_size,
             request.model_name,
             request.aspect_ratio,
+            request.selected_template,
         )
         
         # Add background processing
@@ -2126,7 +2128,7 @@ class GenerateAssetVideoRequest(BaseModel):
     aspect_ratio: Optional[str] = None
 
 
-@app.post("/projects/{script_id}/assets/{asset_type}/{asset_id}/generate_video", response_model=Script)
+@app.post("/projects/{script_id}/assets/{asset_type}/{asset_id}/generate_video")
 def generate_asset_video(script_id: str, asset_type: str, asset_id: str, request: GenerateAssetVideoRequest, background_tasks: BackgroundTasks):
     """Generates a video for a specific asset (I2V)."""
     try:
@@ -2142,7 +2144,7 @@ def generate_asset_video(script_id: str, asset_type: str, asset_id: str, request
         # Add background processing
         background_tasks.add_task(pipeline.process_video_task, script_id, task_id)
         
-        return signed_response(script)
+        return get_project(script_id)
 
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -2150,17 +2152,17 @@ def generate_asset_video(script_id: str, asset_type: str, asset_id: str, request
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.delete("/projects/{script_id}/assets/{asset_type}/{asset_id}/videos/{video_id}", response_model=Script)
+@app.delete("/projects/{script_id}/assets/{asset_type}/{asset_id}/videos/{video_id}")
 def delete_asset_video(script_id: str, asset_type: str, asset_id: str, video_id: str):
     """Deletes a video from an asset."""
     try:
-        updated_script = pipeline.delete_asset_video(
+        pipeline.delete_asset_video(
             script_id,
             asset_id,
             asset_type,
             video_id
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2168,16 +2170,16 @@ def delete_asset_video(script_id: str, asset_type: str, asset_id: str, video_id:
 
 
 
-@app.post("/projects/{script_id}/assets/toggle_lock", response_model=Script)
+@app.post("/projects/{script_id}/assets/toggle_lock")
 def toggle_asset_lock(script_id: str, request: ToggleLockRequest):
     """Toggles the locked status of an asset."""
     try:
-        updated_script = pipeline.toggle_asset_lock(
+        pipeline.toggle_asset_lock(
             script_id,
             request.asset_id,
             request.asset_type
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2185,17 +2187,17 @@ def toggle_asset_lock(script_id: str, request: ToggleLockRequest):
 
 
 
-@app.post("/projects/{script_id}/assets/update_image", response_model=Script)
+@app.post("/projects/{script_id}/assets/update_image")
 def update_asset_image(script_id: str, request: UpdateAssetImageRequest):
     """Updates an asset's image URL manually."""
     try:
-        updated_script = pipeline.update_asset_image(
+        pipeline.update_asset_image(
             script_id,
             request.asset_id,
             request.asset_type,
             request.image_url
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2203,17 +2205,17 @@ def update_asset_image(script_id: str, request: UpdateAssetImageRequest):
 
 
 
-@app.post("/projects/{script_id}/assets/update_attributes", response_model=Script)
+@app.post("/projects/{script_id}/assets/update_attributes")
 def update_asset_attributes(script_id: str, request: UpdateAssetAttributesRequest):
     """Updates arbitrary attributes of an asset."""
     try:
-        updated_script = pipeline.update_asset_attributes(
+        pipeline.update_asset_attributes(
             script_id,
             request.asset_id,
             request.asset_type,
             request.attributes
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2227,22 +2229,48 @@ class UpdateAssetDescriptionRequest(BaseModel):
     description: str
 
 
-@app.post("/projects/{script_id}/assets/update_description", response_model=Script)
+@app.post("/projects/{script_id}/assets/update_description")
 def update_asset_description(script_id: str, request: UpdateAssetDescriptionRequest):
     """Updates an asset's description."""
     try:
-        updated_script = pipeline.update_asset_description(
+        pipeline.update_asset_description(
             script_id,
             request.asset_id,
             request.asset_type,
             request.description
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
+class SaveAssetPromptRequest(BaseModel):
+    asset_id: str
+    asset_type: str
+    custom_prompt: Optional[str] = None
+    selected_template: Optional[str] = None
+
+
+@app.post("/projects/{script_id}/assets/save_prompt")
+def save_asset_prompt(script_id: str, request: SaveAssetPromptRequest):
+    """Saves user-edited prompt and selected template for an asset (without generating)."""
+    try:
+        pipeline.update_asset_attributes(
+            script_id,
+            request.asset_id,
+            request.asset_type,
+            {
+                "custom_prompt": request.custom_prompt,
+                **({"selected_template": request.selected_template} if request.selected_template else {}),
+            }
+        )
+        return get_project(script_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 class SelectVariantRequest(BaseModel):
@@ -2251,18 +2279,18 @@ class SelectVariantRequest(BaseModel):
     variant_id: str
     generation_type: str = None  # For character: "full_body", "three_view", "headshot"
 
-@app.post("/projects/{script_id}/assets/variant/select", response_model=Script)
+@app.post("/projects/{script_id}/assets/variant/select")
 def select_asset_variant(script_id: str, request: SelectVariantRequest):
     """Selects a specific variant for an asset."""
     try:
-        updated_script = pipeline.select_asset_variant(
+        pipeline.select_asset_variant(
             script_id,
             request.asset_id,
             request.asset_type,
             request.variant_id,
             request.generation_type
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2273,17 +2301,17 @@ class DeleteVariantRequest(BaseModel):
     asset_type: str
     variant_id: str
 
-@app.post("/projects/{script_id}/assets/variant/delete", response_model=Script)
+@app.post("/projects/{script_id}/assets/variant/delete")
 def delete_asset_variant(script_id: str, request: DeleteVariantRequest):
     """Deletes a specific variant from an asset."""
     try:
-        updated_script = pipeline.delete_asset_variant(
+        pipeline.delete_asset_variant(
             script_id,
             request.asset_id,
             request.asset_type,
             request.variant_id
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2297,11 +2325,11 @@ class FavoriteVariantRequest(BaseModel):
     generation_type: Optional[str] = None  # For character: 'full_body', 'three_view', 'headshot'
     is_favorited: bool
 
-@app.post("/projects/{script_id}/assets/variant/favorite", response_model=Script)
+@app.post("/projects/{script_id}/assets/variant/favorite")
 def toggle_variant_favorite(script_id: str, request: FavoriteVariantRequest):
     """Toggles the favorite status of a variant. Favorited variants won't be auto-deleted when limit is reached."""
     try:
-        updated_script = pipeline.toggle_variant_favorite(
+        pipeline.toggle_variant_favorite(
             script_id,
             request.asset_id,
             request.asset_type,
@@ -2309,17 +2337,17 @@ def toggle_variant_favorite(script_id: str, request: FavoriteVariantRequest):
             request.is_favorited,
             request.generation_type
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/projects/{script_id}/model_settings", response_model=Script)
+@app.post("/projects/{script_id}/model_settings")
 def update_model_settings(script_id: str, request: UpdateModelSettingsRequest):
     """Updates project's model settings for T2I/I2I/I2V and aspect ratios."""
     try:
-        updated_script = pipeline.update_model_settings(
+        pipeline.update_model_settings(
             script_id,
             request.t2i_model,
             request.i2i_model,
@@ -2331,7 +2359,7 @@ def update_model_settings(script_id: str, request: UpdateModelSettingsRequest):
             storyboard_aspect_ratio=request.storyboard_aspect_ratio,
             image_model=request.image_model,
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2391,12 +2419,12 @@ class BindVoiceRequest(BaseModel):
     voice_name: str
 
 
-@app.post("/projects/{script_id}/characters/{char_id}/voice", response_model=Script)
+@app.post("/projects/{script_id}/characters/{char_id}/voice")
 def bind_voice(script_id: str, char_id: str, request: BindVoiceRequest):
     """Binds a voice to a character."""
     try:
-        updated_script = pipeline.bind_voice(script_id, char_id, request.voice_id, request.voice_name)
-        return signed_response(updated_script)
+        pipeline.bind_voice(script_id, char_id, request.voice_id, request.voice_name)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2407,7 +2435,7 @@ class UpdateVoiceParamsRequest(BaseModel):
     volume: int = 50
 
 
-@app.put("/projects/{script_id}/characters/{char_id}/voice_params", response_model=Script)
+@app.put("/projects/{script_id}/characters/{char_id}/voice_params")
 def update_voice_params(script_id: str, char_id: str, request: UpdateVoiceParamsRequest):
     """Updates voice parameters for a character."""
     script = pipeline.get_script(script_id)
@@ -2420,7 +2448,7 @@ def update_voice_params(script_id: str, char_id: str, request: UpdateVoiceParams
     char.voice_pitch = request.pitch
     char.voice_volume = request.volume
     pipeline._save_data()
-    return signed_response(script)
+    return get_project(script_id)
 
 
 @app.get("/voices")
@@ -2639,18 +2667,20 @@ class GenerateLineAudioRequest(BaseModel):
     pitch: float = 1.0
     volume: int = 50
     instructions: Optional[str] = None  # PR-3j · chip emotion + free text
+    voice_id: Optional[str] = None  # Explicit voice override from frontend
 
 
-@app.post("/projects/{script_id}/frames/{frame_id}/audio", response_model=Script)
+@app.post("/projects/{script_id}/frames/{frame_id}/audio")
 def generate_line_audio(script_id: str, frame_id: str, request: GenerateLineAudioRequest):
     """Generates audio for a specific frame with parameters."""
     try:
-        updated_script = pipeline.generate_dialogue_line(
+        pipeline.generate_dialogue_line(
             script_id, frame_id,
             request.speed, request.pitch, request.volume,
             instructions=request.instructions,
+            voice_id=request.voice_id,
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2674,7 +2704,7 @@ class AudioMixRequest(BaseModel):
     sfx_volume: Optional[int] = None
 
 
-@app.put("/projects/{script_id}/audio_mix", response_model=Script)
+@app.put("/projects/{script_id}/audio_mix")
 def update_audio_mix(script_id: str, request: AudioMixRequest):
     """Set BGM + per-track mix levels for the final merge.
 
@@ -2698,7 +2728,7 @@ def update_audio_mix(script_id: str, request: AudioMixRequest):
         mix["sfx"] = max(0, min(100, request.sfx_volume))
     script.mix_settings = mix
     pipeline._save_data()
-    return signed_response(script)
+    return get_project(script_id)
 
 
 class DubPreviewRequest(BaseModel):
@@ -2710,12 +2740,12 @@ class DubPreviewRequest(BaseModel):
 def preview_dub(script_id: str, frame_id: str, request: DubPreviewRequest):
     """Generate a preview dub (cached Demucs + fast adelay+amix+mux)."""
     try:
-        updated_script = pipeline.preview_dub(
+        pipeline.preview_dub(
             script_id, frame_id,
             video_task_id=request.video_task_id,
             offset_ms=request.offset_ms,
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except RuntimeError as e:
@@ -2726,8 +2756,8 @@ def preview_dub(script_id: str, frame_id: str, request: DubPreviewRequest):
 def apply_dub(script_id: str, frame_id: str):
     """Promote current preview to official dubbed video."""
     try:
-        updated_script = pipeline.apply_dub(script_id, frame_id)
-        return signed_response(updated_script)
+        pipeline.apply_dub(script_id, frame_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -2736,8 +2766,8 @@ def apply_dub(script_id: str, frame_id: str):
 def revert_frame_dub(script_id: str, frame_id: str):
     """Revert dubbing — remove dubbed+preview, keep bg cache."""
     try:
-        updated_script = pipeline.revert_dub(script_id, frame_id)
-        return signed_response(updated_script)
+        pipeline.revert_dub(script_id, frame_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -2757,8 +2787,14 @@ def generate_dialogue_audio_batch(script_id: str):
         script = pipeline.get_script(script_id)
         if not script:
             raise HTTPException(status_code=404, detail="Script not found")
-        char_lookup = {c.id: c for c in script.characters}
-        char_name_lookup = {c.name.strip().lower(): c for c in script.characters}
+        # Build combined character list (episode-local + series-shared)
+        all_chars = list(script.characters)
+        if script.series_id:
+            series = pipeline.series_store.get(script.series_id)
+            if series:
+                all_chars.extend(series.characters)
+        char_lookup = {c.id: c for c in all_chars}
+        char_name_lookup = {c.name.strip().lower(): c for c in all_chars}
         generated = 0
         skipped = 0
         failed = 0
@@ -2807,25 +2843,25 @@ def generate_dialogue_audio_batch(script_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/projects/{script_id}/mix/generate_sfx", response_model=Script)
+@app.post("/projects/{script_id}/mix/generate_sfx")
 def generate_mix_sfx(script_id: str):
     """Triggers Video-to-Audio SFX generation for all frames."""
     # Re-using generate_audio for now as it covers everything, 
     # but ideally we'd have granular methods in pipeline.
     # Let's just call generate_audio again, it's idempotent-ish.
     try:
-        updated_script = pipeline.generate_audio(script_id)
-        return signed_response(updated_script)
+        pipeline.generate_audio(script_id)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/projects/{script_id}/mix/generate_bgm", response_model=Script)
+@app.post("/projects/{script_id}/mix/generate_bgm")
 def generate_mix_bgm(script_id: str):
     """Triggers BGM generation."""
     try:
-        updated_script = pipeline.generate_audio(script_id)
-        return signed_response(updated_script)
+        pipeline.generate_audio(script_id)
+        return get_project(script_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2834,15 +2870,15 @@ class ToggleFrameLockRequest(BaseModel):
     frame_id: str
 
 
-@app.post("/projects/{script_id}/frames/toggle_lock", response_model=Script)
+@app.post("/projects/{script_id}/frames/toggle_lock")
 def toggle_frame_lock(script_id: str, request: ToggleFrameLockRequest):
     """Toggles the locked status of a frame."""
     try:
-        updated_script = pipeline.toggle_frame_lock(
+        pipeline.toggle_frame_lock(
             script_id,
             request.frame_id
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2862,11 +2898,11 @@ class UpdateFrameRequest(BaseModel):
     camera_movement_description: Optional[str] = None
     transition_hint: Optional[str] = None
 
-@app.post("/projects/{script_id}/frames/update", response_model=Script)
+@app.post("/projects/{script_id}/frames/update")
 def update_frame(script_id: str, request: UpdateFrameRequest):
     """Updates frame data (prompt, scene, characters, etc.)."""
     try:
-        updated_script = pipeline.update_frame(
+        pipeline.update_frame(
             script_id,
             request.frame_id,
             image_prompt=request.image_prompt,
@@ -2880,7 +2916,7 @@ def update_frame(script_id: str, request: UpdateFrameRequest):
             camera_movement_description=request.camera_movement_description,
             transition_hint=request.transition_hint,
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2892,29 +2928,29 @@ class AddFrameRequest(BaseModel):
     camera_angle: str = "medium_shot"
     insert_at: Optional[int] = None
 
-@app.post("/projects/{script_id}/frames", response_model=Script)
+@app.post("/projects/{script_id}/frames")
 def add_frame(script_id: str, request: AddFrameRequest):
     """Adds a new storyboard frame."""
     try:
-        updated_script = pipeline.add_frame(
+        pipeline.add_frame(
             script_id, 
             request.scene_id, 
             request.action_description, 
             request.camera_angle,
             request.insert_at
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.delete("/projects/{script_id}/frames/{frame_id}", response_model=Script)
+@app.delete("/projects/{script_id}/frames/{frame_id}")
 def delete_frame(script_id: str, frame_id: str):
     """Deletes a storyboard frame."""
     try:
-        updated_script = pipeline.delete_frame(script_id, frame_id)
-        return signed_response(updated_script)
+        pipeline.delete_frame(script_id, frame_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2924,12 +2960,12 @@ class CopyFrameRequest(BaseModel):
     frame_id: str
     insert_at: Optional[int] = None
 
-@app.post("/projects/{script_id}/frames/copy", response_model=Script)
+@app.post("/projects/{script_id}/frames/copy")
 def copy_frame(script_id: str, request: CopyFrameRequest):
     """Copies a storyboard frame."""
     try:
-        updated_script = pipeline.copy_frame(script_id, request.frame_id, request.insert_at)
-        return signed_response(updated_script)
+        pipeline.copy_frame(script_id, request.frame_id, request.insert_at)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2938,12 +2974,12 @@ def copy_frame(script_id: str, request: CopyFrameRequest):
 class ReorderFramesRequest(BaseModel):
     frame_ids: List[str]
 
-@app.put("/projects/{script_id}/frames/reorder", response_model=Script)
+@app.put("/projects/{script_id}/frames/reorder")
 def reorder_frames(script_id: str, request: ReorderFramesRequest):
     """Reorders storyboard frames."""
     try:
-        updated_script = pipeline.reorder_frames(script_id, request.frame_ids)
-        return signed_response(updated_script)
+        pipeline.reorder_frames(script_id, request.frame_ids)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2956,20 +2992,20 @@ class RenderFrameRequest(BaseModel):
     batch_size: int = 1
 
 
-@app.post("/projects/{script_id}/storyboard/render", response_model=Script)
+@app.post("/projects/{script_id}/storyboard/render")
 def render_frame(script_id: str, request: RenderFrameRequest):
     """Renders a specific frame using composition data (I2I)."""
     try:
         logger.info(f"Rendering frame {request.frame_id}")
         
-        updated_script = pipeline.generate_storyboard_render(
+        pipeline.generate_storyboard_render(
             script_id,
             request.frame_id,
             request.composition_data,
             request.prompt,
             request.batch_size
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -2981,19 +3017,19 @@ class SelectVideoRequest(BaseModel):
     video_id: str
 
 
-@app.post("/projects/{script_id}/frames/{frame_id}/select_video", response_model=Script)
+@app.post("/projects/{script_id}/frames/{frame_id}/select_video")
 def select_video(script_id: str, frame_id: str, request: SelectVideoRequest):
     """Selects a video variant for a specific frame."""
     try:
-        updated_script = pipeline.select_video_for_frame(script_id, frame_id, request.video_id)
-        return signed_response(updated_script)
+        pipeline.select_video_for_frame(script_id, frame_id, request.video_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/projects/{script_id}/frames/{frame_id}/auto_select_latest_video", response_model=Script)
+@app.post("/projects/{script_id}/frames/{frame_id}/auto_select_latest_video")
 def auto_select_latest_video(script_id: str, frame_id: str):
     """Auto-pick the latest completed video as this frame's active take.
 
@@ -3003,15 +3039,15 @@ def auto_select_latest_video(script_id: str, frame_id: str):
     pinned a different take.
     """
     try:
-        updated_script = pipeline.auto_select_latest_video(script_id, frame_id)
-        return signed_response(updated_script)
+        pipeline.auto_select_latest_video(script_id, frame_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/projects/{script_id}/frames/{frame_id}/unpin_video", response_model=Script)
+@app.post("/projects/{script_id}/frames/{frame_id}/unpin_video")
 def unpin_video(script_id: str, frame_id: str):
     """Clear the manual pin; auto_select_latest_video resumes on next poll.
 
@@ -3020,8 +3056,8 @@ def unpin_video(script_id: str, frame_id: str):
     task.
     """
     try:
-        updated_script = pipeline.unpin_video(script_id, frame_id)
-        return signed_response(updated_script)
+        pipeline.unpin_video(script_id, frame_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -3036,8 +3072,8 @@ class ExtractLastFrameRequest(BaseModel):
 def extract_last_frame(script_id: str, frame_id: str, request: ExtractLastFrameRequest):
     """Extract the last frame from a completed video and add it as a variant to the frame's rendered_image_asset."""
     try:
-        updated_script = pipeline.extract_last_frame(script_id, frame_id, request.video_task_id)
-        return signed_response(updated_script)
+        pipeline.extract_last_frame(script_id, frame_id, request.video_task_id)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except RuntimeError as e:
@@ -3059,8 +3095,8 @@ def upload_frame_image(script_id: str, frame_id: str, file: UploadFile = File(..
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
 
-        updated_script = pipeline.upload_frame_image(script_id, frame_id, file_path)
-        return signed_response(updated_script)
+        pipeline.upload_frame_image(script_id, frame_id, file_path)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -3154,13 +3190,13 @@ async def upload_t2i_frame(script_id: str, frame_id: str, file: UploadFile = Fil
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/projects/{script_id}/merge", response_model=Script)
+@app.post("/projects/{script_id}/merge")
 def merge_videos(script_id: str):
     """Merge all selected frame videos into final output"""
     import traceback
     try:
         merged_script = pipeline.merge_videos(script_id)
-        return signed_response(merged_script)
+        return get_project(script_id)
     except ValueError as e:
         # Known validation errors (no videos, etc.)
         logger.error(f"[MERGE ERROR] Validation failed: {e}")
@@ -3266,7 +3302,7 @@ def clear_project_art_direction(script_id: str):
     script.updated_at = time.time()
     pipeline.scripts[script_id] = script
     pipeline._save_data()
-    return signed_response(script)
+    return get_project(script_id)
 
 
 @app.put("/projects/{script_id}/last_episode_summary")
@@ -3298,21 +3334,21 @@ def update_last_episode_summary(script_id: str, payload: dict):
     script.updated_at = time.time()
     pipeline.scripts[script_id] = script
     pipeline._save_data()
-    return signed_response(script)
+    return get_project(script_id)
 
 
-@app.post("/projects/{script_id}/art_direction/save", response_model=Script)
+@app.post("/projects/{script_id}/art_direction/save")
 def save_art_direction(script_id: str, request: SaveArtDirectionRequest):
     """Save Art Direction configuration to the project"""
     try:
-        updated_script = pipeline.save_art_direction(
+        pipeline.save_art_direction(
             script_id,
             request.selected_style_id,
             request.style_config,
             request.custom_styles,
             request.ai_recommendations
         )
-        return signed_response(updated_script)
+        return get_project(script_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -3577,7 +3613,7 @@ def create_prop(script_id: str, request: CreatePropRequest):
     script.updated_at = time.time()
     pipeline._save_data()
 
-    return signed_response(script)
+    return get_project(script_id)
 
 
 @app.delete("/projects/{script_id}/props/{prop_id}")
@@ -3601,4 +3637,4 @@ def delete_prop(script_id: str, prop_id: str):
     script.updated_at = time.time()
     pipeline._save_data()
 
-    return signed_response(script)
+    return get_project(script_id)

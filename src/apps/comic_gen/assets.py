@@ -39,11 +39,11 @@ def cleanup_old_variants(image_asset: ImageAsset) -> None:
 
 # Aspect ratio to image size mapping
 ASPECT_RATIO_TO_SIZE = {
-    "9:16": "576*1024",   # Portrait
+    "9:16": "720*1280",   # Portrait
     "3:4": "768*1024",    # Portrait (mild)
     "1:1": "1024*1024",   # Square
     "4:3": "1024*768",    # Landscape (mild)
-    "16:9": "1024*576",   # Landscape
+    "16:9": "1280*720",   # Landscape
 }
 
 class AssetGenerator:
@@ -53,7 +53,7 @@ class AssetGenerator:
         self.model = WanxImageModel(self.config.get('model', {}))
         self.output_dir = self.config.get('output_dir', 'output/assets')
 
-    def generate_character(self, character: Character, generation_type: str = "all", prompt: str = "", positive_prompt: str = None, negative_prompt: str = "", batch_size: int = 1, model_name: str = None, i2i_model_name: str = None, size: str = None) -> Character:
+    def generate_character(self, character: Character, generation_type: str = "all", prompt: str = "", positive_prompt: str = None, negative_prompt: str = "", batch_size: int = 1, model_name: str = None, i2i_model_name: str = None, size: str = None, selected_template: str = None) -> Character:
         """
         Generates character assets based on generation_type.
         Types: 'full_body', 'three_view', 'headshot', 'all'
@@ -79,6 +79,11 @@ class AssetGenerator:
                 
                 # Save the user's prompt WITHOUT style suffix
                 character.full_body_prompt = base_prompt
+                # Also save to custom_prompt for Cast Workbench restoration
+                character.custom_prompt = base_prompt
+                # Save selected template if provided
+                if selected_template:
+                    character.selected_template = selected_template
                 
                 # Generate the image with style suffix appended
                 generation_prompt = f"{base_prompt}, {style_suffix}" if style_suffix and style_suffix not in base_prompt else base_prompt
@@ -445,7 +450,7 @@ class AssetGenerator:
             
         return character
 
-    def generate_scene(self, scene: Scene, positive_prompt: str = None, negative_prompt: str = "", batch_size: int = 1, model_name: str = None, size: str = None) -> Scene:
+    def generate_scene(self, scene: Scene, prompt: str = "", positive_prompt: str = None, negative_prompt: str = "", batch_size: int = 1, model_name: str = None, size: str = None) -> Scene:
         """Generates a scene reference image."""
         scene.status = GenerationStatus.PROCESSING
         
@@ -456,7 +461,21 @@ class AssetGenerator:
         # Default size for scenes (landscape)
         effective_size = size or "1024*576"
         
-        prompt = f"Scene Concept Art: {scene.name}. {scene.description}. High quality, detailed. {positive_prompt}"
+        # Capture original user prompt before assembly (for saving to custom_prompt)
+        original_user_prompt = prompt.strip() if prompt and prompt.strip() else None
+        
+        # Build prompt: avoid duplicating name/description when user provides custom prompt
+        if original_user_prompt:
+            # User prompt already contains name + description + composition from frontend
+            parts = [f"Scene Concept Art: {scene.name}."]
+            parts.append(original_user_prompt)
+        else:
+            # No user prompt — use default template from scene description
+            parts = [f"Scene Concept Art: {scene.name}. {scene.description}."]
+        parts.append("High quality, detailed.")
+        if positive_prompt:
+            parts.append(positive_prompt)
+        prompt = " ".join(parts)
         
         try:
             for _ in range(batch_size):
@@ -500,6 +519,9 @@ class AssetGenerator:
                     logger.error(f"Failed to upload scene variant to OSS: {e}")
 
             scene.status = GenerationStatus.COMPLETED
+            # Save user-edited prompt so frontend can restore it on next open
+            if original_user_prompt:
+                scene.custom_prompt = original_user_prompt
         except Exception as e:
             logger.error(f"Failed to generate scene {scene.name}: {e}")
             scene.status = GenerationStatus.FAILED
@@ -507,7 +529,7 @@ class AssetGenerator:
             
         return scene
 
-    def generate_prop(self, prop: Prop, positive_prompt: str = None, negative_prompt: str = "", batch_size: int = 1, model_name: str = None, size: str = None) -> Prop:
+    def generate_prop(self, prop: Prop, prompt: str = "", positive_prompt: str = None, negative_prompt: str = "", batch_size: int = 1, model_name: str = None, size: str = None) -> Prop:
         """Generates a prop reference image."""
         prop.status = GenerationStatus.PROCESSING
         
@@ -518,7 +540,20 @@ class AssetGenerator:
         # Default size for props (square)
         effective_size = size or "1024*1024"
         
-        prompt = f"Prop Design: {prop.name}. {prop.description}. Isolated on white background, high quality, detailed. {positive_prompt}"
+        # Capture original user prompt before assembly (for saving to custom_prompt)
+        original_user_prompt = prompt.strip() if prompt and prompt.strip() else None
+        
+        # Build prompt: avoid duplicating name/description when user provides custom prompt
+        if original_user_prompt:
+            # User prompt already contains name + description + composition from frontend
+            parts = [f"Prop Design: {prop.name}."]
+            parts.append(original_user_prompt)
+        else:
+            # No user prompt — use default template from prop description
+            parts = [f"Prop Design: {prop.name}. {prop.description}. Isolated on white background, high quality, detailed."]
+        if positive_prompt:
+            parts.append(positive_prompt)
+        prompt = " ".join(parts)
         
         try:
             for _ in range(batch_size):
@@ -562,6 +597,9 @@ class AssetGenerator:
                     logger.error(f"Failed to upload prop variant to OSS: {e}")
 
             prop.status = GenerationStatus.COMPLETED
+            # Save user-edited prompt so frontend can restore it on next open
+            if original_user_prompt:
+                prop.custom_prompt = original_user_prompt
         except Exception as e:
             logger.error(f"Failed to generate prop {prop.name}: {e}")
             prop.status = GenerationStatus.FAILED

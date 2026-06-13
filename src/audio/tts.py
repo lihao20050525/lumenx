@@ -220,6 +220,11 @@ class TTSProcessor:
         # SDK will reject unknown kwargs, so gate explicitly.
         if instructions and self._voice_supports_instruction(voice):
             synth_kwargs['instructions'] = instructions
+        elif instructions:
+            logger.warning(
+                f"Voice '{voice}' does not support instructions; "
+                f"ignoring instruction: '{instructions[:50]}'"
+            )
 
         logger.info(
             f"CosyVoice synth: model={model}, voice='{voice}' "
@@ -275,6 +280,11 @@ class TTSProcessor:
         if instructions and self._voice_supports_instruction(voice):
             if 'instruct' not in model:
                 model = 'qwen3-tts-instruct-flash'
+        elif instructions:
+            logger.warning(
+                f"Voice '{voice}' does not support instructions; "
+                f"ignoring instruction: '{instructions[:50]}'"
+            )
 
         # Detect target language hint from voice metadata if present
         lang_primary = self._voice_meta(voice).get('lang_primary') or ''

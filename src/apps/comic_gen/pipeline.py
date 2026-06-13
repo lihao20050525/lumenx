@@ -484,7 +484,7 @@ class ComicGenPipeline:
         self._save_data()
         return script
 
-    def generate_asset(self, script_id: str, asset_id: str, asset_type: str, style_preset: str = None, reference_image_url: str = None, style_prompt: str = None, generation_type: str = "all", prompt: str = None, apply_style: bool = True, negative_prompt: str = None, batch_size: int = 1, model_name: str = None, aspect_ratio: str = None) -> Script:
+    def generate_asset(self, script_id: str, asset_id: str, asset_type: str, style_preset: str = None, reference_image_url: str = None, style_prompt: str = None, generation_type: str = "all", prompt: str = None, apply_style: bool = True, negative_prompt: str = None, batch_size: int = 1, model_name: str = None, aspect_ratio: str = None, selected_template: str = None) -> Script:
         """Step 2: Generate a specific asset (character/scene/prop).
         If style_preset is None, uses the project's global style."""
         script = self.scripts.get(script_id)
@@ -567,29 +567,22 @@ class ComicGenPipeline:
         try:
             # Generate with Art Direction style injected
             if asset_type == "character":
-                # Pass generation_type and specific prompt if available
-                # If prompt is provided (from Workbench), use it directly. 
-                # Otherwise, asset_generator will construct it using effective_positive_prompt.
-                # Note: If prompt is provided, we might still want to append style if it's not included?
-                # For now, let's assume the Workbench passes the FULL prompt or we pass style separately.
-                # The asset_generator.generate_character expects 'prompt' as the specific prompt.
-                # If 'prompt' is None, it constructs one.
-                # We should pass effective_positive_prompt as 'positive_prompt' (style suffix) to be appended if needed.
                 self.asset_generator.generate_character(
                     target_asset, 
                     generation_type=generation_type, 
-                    prompt=prompt, 
+                    prompt=prompt or "", 
                     positive_prompt=effective_positive_prompt, # Used as style suffix if prompt is auto-generated
                     negative_prompt=effective_negative_prompt,
                     batch_size=batch_size,
                     model_name=t2i_model,
                     i2i_model_name=i2i_model,
-                    size=effective_size
+                    size=effective_size,
+                    selected_template=selected_template,
                 )
             elif asset_type == "scene":
-                self.asset_generator.generate_scene(target_asset, effective_positive_prompt, effective_negative_prompt, batch_size=batch_size, model_name=t2i_model, size=effective_size)
+                self.asset_generator.generate_scene(target_asset, prompt=prompt or "", positive_prompt=effective_positive_prompt, negative_prompt=effective_negative_prompt, batch_size=batch_size, model_name=t2i_model, size=effective_size)
             elif asset_type == "prop":
-                self.asset_generator.generate_prop(target_asset, effective_positive_prompt, effective_negative_prompt, batch_size=batch_size, model_name=t2i_model, size=effective_size)
+                self.asset_generator.generate_prop(target_asset, prompt=prompt or "", positive_prompt=effective_positive_prompt, negative_prompt=effective_negative_prompt, batch_size=batch_size, model_name=t2i_model, size=effective_size)
                 
             target_asset.status = GenerationStatus.COMPLETED
         except Exception as e:
@@ -605,28 +598,51 @@ class ComicGenPipeline:
                                       style_prompt: str = None, generation_type: str = "all",
                                       prompt: str = None, apply_style: bool = True,
                                       negative_prompt: str = None, batch_size: int = 1,
-                                      model_name: str = None, aspect_ratio: str = None) -> Tuple[Script, str]:
+                                      model_name: str = None, aspect_ratio: str = None,
+                                      selected_template: str = None) -> Tuple[Script, str]:
         """Creates an async asset generation task and returns (script, task_id) immediately."""
         script = self.scripts.get(script_id)
         if not script:
             raise ValueError("Script not found")
         
         # Find the asset and set to PROCESSING
-        asset_list = []
-        if asset_type == "character":
-            asset_list = script.characters
-        elif asset_type == "scene":
-            asset_list = script.scenes
-        elif asset_type == "prop":
-            asset_list = script.props
-        else:
+        if asset_type not in ["character", "scene", "prop"]:
             raise ValueError(f"Invalid asset_type: {asset_type}")
-        
-        target_asset = next((a for a in asset_list if a.id == asset_id), None)
+            
+        target_asset, source = self._find_asset_with_source(script, asset_id, asset_type)
         if not target_asset:
             raise ValueError(f"{asset_type.capitalize()} {asset_id} not found")
         
         target_asset.status = GenerationStatus.PROCESSING
+        
+        effective_positive_prompt = ""
+        effective_negative_prompt = negative_prompt or ""
+
+        # Resolve art_direction: episode own > series inherited
+        resolved_art_direction = script.art_direction
+        if not resolved_art_direction and script.series_id:
+            series = self.series_store.get(script.series_id)
+            if series and series.art_direction:
+                resolved_art_direction = series.art_direction
+        
+        # We must import ArtDirection if it's used inside the method (it's globally imported at top)
+        if isinstance(resolved_art_direction, dict):
+            resolved_art_direction = ArtDirection(**resolved_art_direction)
+
+        if apply_style:
+            if resolved_art_direction and resolved_art_direction.style_config:
+                effective_positive_prompt = resolved_art_direction.style_config.get('positive_prompt', '')
+                global_neg = resolved_art_direction.style_config.get('negative_prompt', '')
+                if global_neg:
+                    effective_negative_prompt = f"{effective_negative_prompt}, {global_neg}" if effective_negative_prompt else global_neg
+            elif style_prompt:
+                effective_positive_prompt = style_prompt
+            elif style_preset:
+                effective_positive_prompt = f"{style_preset} style"
+            elif script.style_preset:
+                effective_positive_prompt = f"{script.style_preset} style"
+                if script.style_prompt:
+                    effective_positive_prompt += f", {script.style_prompt}"
         
         # Create task
         task_id = str(uuid.uuid4())
@@ -634,7 +650,8 @@ class ComicGenPipeline:
             "status": "pending",  # pending -> processing -> completed/failed
             "progress": 0,
             "error": None,
-            "script_id": script_id,
+            "script_id": script.series_id if source == "series" else script_id,
+            "is_series": source == "series",
             "asset_id": asset_id,
             "asset_type": asset_type,
             "created_at": time.time(),
@@ -643,17 +660,20 @@ class ComicGenPipeline:
                 "style_preset": style_preset,
                 "reference_image_url": reference_image_url,
                 "style_prompt": style_prompt,
+                "effective_positive_prompt": effective_positive_prompt,
                 "generation_type": generation_type,
                 "prompt": prompt,
                 "apply_style": apply_style,
                 "negative_prompt": negative_prompt,
+                "effective_negative_prompt": effective_negative_prompt,
                 "batch_size": batch_size,
                 "model_name": model_name,
                 "aspect_ratio": aspect_ratio,
+                "selected_template": selected_template,
             }
         }
         
-        self._save_data()
+        self._save_after_asset_mutation(source)
         return script, task_id
 
     def process_asset_generation_task(self, task_id: str):
@@ -686,6 +706,7 @@ class ComicGenPipeline:
                     params["batch_size"],
                     params["model_name"],
                     params.get("aspect_ratio"),
+                    params.get("selected_template"),
                 )
             task["status"] = "completed"
             task["progress"] = 100
@@ -704,30 +725,64 @@ class ComicGenPipeline:
 
         asset_id = task["asset_id"]
         asset_type = task["asset_type"]
+
+        model_name = params.get("model_name") or params.get("t2i_model")
+        t2i_model = model_name or series.model_settings.t2i_model
+
+        aspect_ratio = params.get("aspect_ratio")
+        from .assets import ASPECT_RATIO_TO_SIZE
+        if aspect_ratio:
+            effective_aspect = aspect_ratio
+        elif asset_type == "character":
+            effective_aspect = series.model_settings.character_aspect_ratio
+        elif asset_type == "scene":
+            effective_aspect = series.model_settings.scene_aspect_ratio
+        elif asset_type == "prop":
+            effective_aspect = series.model_settings.prop_aspect_ratio
+        else:
+            effective_aspect = "9:16"
+
+        if asset_type == "character":
+            default_size = "576*1024"
+        elif asset_type == "scene":
+            default_size = "1024*576"
+        else:
+            default_size = "1024*1024"
+
+        effective_size = ASPECT_RATIO_TO_SIZE.get(effective_aspect, default_size)
+
         positive_prompt = params.get("effective_positive_prompt", "")
         negative_prompt = params.get("effective_negative_prompt", "")
-        t2i_model = params.get("t2i_model", "wan2.6-t2i")
-        effective_size = params.get("effective_size", "576*1024")
+
         batch_size = params.get("batch_size", 1)
         generation_type = params.get("generation_type", "all")
         prompt = params.get("prompt")
         reference_image_url = params.get("reference_image_url")
+        i2i_model_name = params.get("i2i_model_name") or series.model_settings.i2i_model
 
         if asset_type == "character":
             target = next((c for c in series.characters if c.id == asset_id), None)
             if not target:
                 raise ValueError(f"Character {asset_id} not found in series")
+            
             self.asset_generator.generate_character(
-                target, generation_type=generation_type, prompt=prompt or "",
-                positive_prompt=positive_prompt, negative_prompt=negative_prompt,
-                batch_size=batch_size, model_name=t2i_model, size=effective_size,
+                target, 
+                generation_type=generation_type, 
+                prompt=prompt or "", 
+                positive_prompt=positive_prompt,
+                negative_prompt=negative_prompt,
+                batch_size=batch_size, 
+                model_name=t2i_model,
+                i2i_model_name=i2i_model_name,
+                size=effective_size,
+                selected_template=params.get("selected_template"),
             )
         elif asset_type == "scene":
             target = next((s for s in series.scenes if s.id == asset_id), None)
             if not target:
                 raise ValueError(f"Scene {asset_id} not found in series")
             self.asset_generator.generate_scene(
-                target, positive_prompt=positive_prompt, negative_prompt=negative_prompt,
+                target, prompt=prompt or "", positive_prompt=positive_prompt, negative_prompt=negative_prompt,
                 batch_size=batch_size, model_name=t2i_model, size=effective_size,
             )
         elif asset_type == "prop":
@@ -735,7 +790,7 @@ class ComicGenPipeline:
             if not target:
                 raise ValueError(f"Prop {asset_id} not found in series")
             self.asset_generator.generate_prop(
-                target, positive_prompt=positive_prompt, negative_prompt=negative_prompt,
+                target, prompt=prompt or "", positive_prompt=positive_prompt, negative_prompt=negative_prompt,
                 batch_size=batch_size, model_name=t2i_model, size=effective_size,
             )
         else:
@@ -2562,6 +2617,7 @@ class ComicGenPipeline:
                     "-map", "[out]",
                     "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "192k",
+                    "-shortest",
                     "-movflags", "+faststart",
                     output_path,
                 ]
@@ -3369,12 +3425,19 @@ class ComicGenPipeline:
             
         logger.info(f"Generating audio for script {script.id}")
         
+        # Build combined character list (episode-local + series-shared)
+        all_chars = list(script.characters)
+        if script.series_id:
+            series = self.series_store.get(script.series_id)
+            if series:
+                all_chars.extend(series.characters)
+
         for frame in script.frames:
             # Generate Dialogue
             if frame.dialogue:
                 speaker = None
                 if frame.character_ids:
-                    speaker = next((c for c in script.characters if c.id == frame.character_ids[0]), None)
+                    speaker = next((c for c in all_chars if c.id == frame.character_ids[0]), None)
                 
                 if speaker:
                     self.audio_generator.generate_dialogue(
@@ -3407,12 +3470,18 @@ class ComicGenPipeline:
         pitch: float = 1.0,
         volume: int = 50,
         instructions: Optional[str] = None,
+        voice_id: Optional[str] = None,
     ) -> Script:
         """Generates audio for a specific frame with parameters.
 
         PR-3j: accepts `instructions` (chip emotion + free text). For
         custom voices (clone/design) we resolve the target_model/family
         override here so generation reuses the registered voice model.
+        
+        voice_id: Explicit voice override from frontend. When provided,
+        overrides the speaker's bound voice_id for this generation only.
+        This ensures regenerate uses the latest voice even if backend
+        character lookup differs from frontend.
         """
         script = self.scripts.get(script_id)
         if not script:
@@ -3427,16 +3496,23 @@ class ComicGenPipeline:
             or frame.dialogue
         )
         if dialogue_text:
+            # Build combined character list (episode-local + series-shared)
+            all_chars = list(script.characters)
+            if script.series_id:
+                series = self.series_store.get(script.series_id)
+                if series:
+                    all_chars.extend(series.characters)
+
             speaker = None
             if frame.character_ids:
-                speaker = next((c for c in script.characters if c.id == frame.character_ids[0]), None)
+                speaker = next((c for c in all_chars if c.id == frame.character_ids[0]), None)
             speaker_name = frame.speaker or (
                 frame.dialogue_structured.speaker if frame.dialogue_structured else None
             )
             if not speaker and speaker_name:
                 key = speaker_name.strip().lower()
                 speaker = next(
-                    (c for c in script.characters if c.name.strip().lower() == key
+                    (c for c in all_chars if c.name.strip().lower() == key
                      or key in c.name.strip().lower()
                      or c.name.strip().lower() in key),
                     None,
@@ -3445,8 +3521,19 @@ class ComicGenPipeline:
             if speaker:
                 model_override = None
                 family_override = None
-                if speaker.voice_id:
-                    custom = self.find_custom_voice(speaker.voice_id)
+                # Use explicit voice_id override if provided, else fall back to speaker's bound voice
+                effective_voice_id = voice_id or speaker.voice_id
+                # Temporarily override speaker.voice_id for this generation
+                # so audio_generator uses the correct voice
+                original_voice_id = speaker.voice_id
+                if voice_id and voice_id != speaker.voice_id:
+                    logger.info(
+                        f"Voice override: speaker '{speaker.name}' "
+                        f"bound='{speaker.voice_id}' -> using='{voice_id}'"
+                    )
+                    speaker.voice_id = voice_id
+                if effective_voice_id:
+                    custom = self.find_custom_voice(effective_voice_id)
                     if custom:
                         model_override = custom.target_model
                         family_override = custom.family
@@ -3456,55 +3543,131 @@ class ComicGenPipeline:
                     model_override=model_override,
                     family_override=family_override,
                 )
+                # Restore original voice_id if we temporarily overrode it
+                if voice_id and original_voice_id != voice_id:
+                    speaker.voice_id = original_voice_id
+            else:
+                frame.status = GenerationStatus.FAILED
+                frame.audio_error = "未找到该镜头的角色，请先为镜头绑定角色"
 
         self._save_data()
         return script
 
     def bind_voice(self, script_id: str, char_id: str, voice_id: str, voice_name: str) -> Script:
-        """Binds a voice to a character."""
+        """Binds a voice to a character.
+
+        Handles both episode-local and series-shared characters.
+        When a character lives in the series shared pool, the mutation
+        is applied (and persisted) there so all episodes in the series
+        see the same voice binding.
+
+        Additionally, if the episode has a local character with the same name
+        (different id), the voice binding is synced to the local character
+        so that Storyboard frames referencing the local character pick up
+        the new voice immediately."""
         script = self.scripts.get(script_id)
         if not script:
             raise ValueError("Script not found")
-            
-        char = next((c for c in script.characters if c.id == char_id), None)
+
+        char, source = self._find_asset_with_source(script, char_id, "character")
         if not char:
             raise ValueError("Character not found")
-            
+
         char.voice_id = voice_id
         char.voice_name = voice_name
-        self._save_data()
+
+        # Sync voice binding to the counterpart (episode-local <-> series-shared)
+        # so that Storyboard frames (which may reference either) see the update.
+        if source == "series":
+            # If episode has a local character with the same name, sync voice to it
+            for ep_char in script.characters:
+                if ep_char.name.strip().lower() == char.name.strip().lower():
+                    ep_char.voice_id = voice_id
+                    ep_char.voice_name = voice_name
+                    logger.info(
+                        f"Synced voice '{voice_name}' from series char '{char.id}' "
+                        f"to episode-local char '{ep_char.id}'"
+                    )
+            self._save_series_data()
+            self._save_data()  # also save episode-local sync
+        else:
+            # If this episode belongs to a series, sync voice to the series-shared
+            # character with the same name so other episodes see the update.
+            if script.series_id:
+                series = self.series_store.get(script.series_id)
+                if series:
+                    for series_char in series.characters:
+                        if series_char.name.strip().lower() == char.name.strip().lower():
+                            series_char.voice_id = voice_id
+                            series_char.voice_name = voice_name
+                            logger.info(
+                                f"Synced voice '{voice_name}' from episode char '{char.id}' "
+                                f"to series-shared char '{series_char.id}'"
+                            )
+                    self._save_series_data()
+            self._save_data()
         return script
 
     def get_script(self, script_id: str) -> Optional[Script]:
         return self.scripts.get(script_id)
 
     def _select_variant_in_asset(self, image_asset: Any, variant_id: str) -> Any:
-        """Helper to select a variant in an ImageAsset. Returns the selected variant if found."""
-        if not image_asset or not image_asset.variants:
+        """Helper to select a variant in an ImageAsset or AssetUnit.
+        
+        Supports both schemas:
+          - ImageAsset:  .variants / .selected_id
+          - AssetUnit:   .image_variants / .selected_image_id
+        Returns the selected variant if found.
+        """
+        if not image_asset:
             return None
-            
-        for variant in image_asset.variants:
-            if variant.id == variant_id:
-                image_asset.selected_id = variant_id
-                return variant
+        # Determine which schema this asset uses
+        if hasattr(image_asset, 'image_variants'):
+            vlist = image_asset.image_variants or []
+            for variant in vlist:
+                if variant.id == variant_id:
+                    image_asset.selected_image_id = variant_id
+                    return variant
+        if hasattr(image_asset, 'variants'):
+            vlist = image_asset.variants or []
+            for variant in vlist:
+                if variant.id == variant_id:
+                    image_asset.selected_id = variant_id
+                    return variant
         return None
 
     def _delete_variant_in_asset(self, image_asset: Any, variant_id: str) -> bool:
-        """Helper to delete a variant in an ImageAsset. Returns True if found and deleted."""
-        if not image_asset or not image_asset.variants:
-            return False
-            
-        initial_len = len(image_asset.variants)
-        image_asset.variants = [v for v in image_asset.variants if v.id != variant_id]
+        """Helper to delete a variant in an ImageAsset or AssetUnit.
         
-        if len(image_asset.variants) < initial_len:
-            # If we deleted the selected one, select the last one or None
-            if image_asset.selected_id == variant_id:
-                if image_asset.variants:
-                    image_asset.selected_id = image_asset.variants[-1].id
-                else:
-                    image_asset.selected_id = None
-            return True
+        Supports both schemas:
+          - ImageAsset:  .variants / .selected_id
+          - AssetUnit:   .image_variants / .selected_image_id
+        Returns True if found and deleted.
+        """
+        if not image_asset:
+            return False
+        # Try AssetUnit schema first
+        if hasattr(image_asset, 'image_variants') and image_asset.image_variants:
+            initial_len = len(image_asset.image_variants)
+            image_asset.image_variants = [v for v in image_asset.image_variants if v.id != variant_id]
+            if len(image_asset.image_variants) < initial_len:
+                if image_asset.selected_image_id == variant_id:
+                    if image_asset.image_variants:
+                        image_asset.selected_image_id = image_asset.image_variants[-1].id
+                    else:
+                        image_asset.selected_image_id = None
+                return True
+        # Try ImageAsset schema
+        if hasattr(image_asset, 'variants') and image_asset.variants:
+            initial_len = len(image_asset.variants)
+            image_asset.variants = [v for v in image_asset.variants if v.id != variant_id]
+            if len(image_asset.variants) < initial_len:
+                if image_asset.selected_id == variant_id:
+                    if image_asset.variants:
+                        image_asset.selected_id = image_asset.variants[-1].id
+                    else:
+                        image_asset.selected_id = None
+                return True
         return False
 
     def select_asset_variant(self, script_id: str, asset_id: str, asset_type: str, variant_id: str, generation_type: str = None) -> Script:
@@ -3513,73 +3676,75 @@ class ComicGenPipeline:
         if not script:
             raise ValueError("Script not found")
             
-        target_asset = None
+        target_asset, source = self._find_asset_with_source(script, asset_id, asset_type)
+        if not target_asset:
+            if asset_type == "storyboard_frame":
+                target_asset = next((f for f in script.frames if f.id == asset_id), None)
+                source = "episode"
+            if not target_asset:
+                raise ValueError(f"Asset {asset_id} not found")
+
         if asset_type == "character":
-            target_asset = next((c for c in script.characters if c.id == asset_id), None)
-            if target_asset:
-                # If generation_type is specified, only select from that specific asset
-                if generation_type == "full_body":
-                    variant = self._select_variant_in_asset(target_asset.full_body_asset, variant_id)
+            # If generation_type is specified, only select from that specific asset
+            if generation_type == "full_body":
+                variant = self._select_variant_in_asset(target_asset.full_body_asset, variant_id)
+                if variant:
+                    target_asset.full_body_image_url = variant.url
+                    target_asset.image_url = variant.url  # Legacy sync
+            elif generation_type == "three_view":
+                variant = self._select_variant_in_asset(target_asset.three_view_asset, variant_id)
+                if variant:
+                    target_asset.three_view_image_url = variant.url
+            elif generation_type == "headshot":
+                variant = self._select_variant_in_asset(target_asset.headshot_asset, variant_id)
+                if variant:
+                    target_asset.headshot_image_url = variant.url
+                    target_asset.avatar_url = variant.url  # Sync avatar
+            else:
+                # For reference_sheet (new schema) or legacy fallback
+                if hasattr(target_asset, 'reference_sheet') and target_asset.reference_sheet:
+                    variant = self._select_variant_in_asset(target_asset.reference_sheet, variant_id)
                     if variant:
+                        # Sync legacy URLs so Cast cards / storyboard see the update
                         target_asset.full_body_image_url = variant.url
-                        target_asset.image_url = variant.url  # Legacy sync
-                elif generation_type == "three_view":
-                    variant = self._select_variant_in_asset(target_asset.three_view_asset, variant_id)
-                    if variant:
-                        target_asset.three_view_image_url = variant.url
-                elif generation_type == "headshot":
-                    variant = self._select_variant_in_asset(target_asset.headshot_asset, variant_id)
-                    if variant:
-                        target_asset.headshot_image_url = variant.url
-                        target_asset.avatar_url = variant.url  # Sync avatar
+                        target_asset.image_url = variant.url
                 else:
-                    # Legacy fallback: search all assets (for backward compatibility)
+                    variant = None
+                    
+                if not variant:
                     variant = self._select_variant_in_asset(target_asset.full_body_asset, variant_id)
                     if variant:
                         target_asset.full_body_image_url = variant.url
                         target_asset.image_url = variant.url
-                    
-                    if not variant:
-                        variant = self._select_variant_in_asset(target_asset.three_view_asset, variant_id)
-                        if variant:
-                            target_asset.three_view_image_url = variant.url
-                    
-                    if not variant:
-                        variant = self._select_variant_in_asset(target_asset.headshot_asset, variant_id)
-                        if variant:
-                            target_asset.headshot_image_url = variant.url
-                            target_asset.avatar_url = variant.url
-                        
+                
+                if not variant:
+                    variant = self._select_variant_in_asset(target_asset.three_view_asset, variant_id)
+                    if variant:
+                        target_asset.three_view_image_url = variant.url
+                
+                if not variant:
+                    variant = self._select_variant_in_asset(target_asset.headshot_asset, variant_id)
+                    if variant:
+                        target_asset.headshot_image_url = variant.url
+                        target_asset.avatar_url = variant.url
+
         elif asset_type == "scene":
-            target_asset = next((s for s in script.scenes if s.id == asset_id), None)
-            if target_asset:
-                variant = self._select_variant_in_asset(target_asset.image_asset, variant_id)
-                if variant:
-                    target_asset.image_url = variant.url
+            variant = self._select_variant_in_asset(target_asset.image_asset, variant_id)
+            if variant:
+                target_asset.image_url = variant.url
 
         elif asset_type == "prop":
-            target_asset = next((p for p in script.props if p.id == asset_id), None)
-            if target_asset:
-                variant = self._select_variant_in_asset(target_asset.image_asset, variant_id)
-                if variant:
-                    target_asset.image_url = variant.url
-
-        elif asset_type == "storyboard_frame":
-            target_asset = next((f for f in script.frames if f.id == asset_id), None)
-            if target_asset:
-                # Check rendered_image_asset
-                variant = self._select_variant_in_asset(target_asset.rendered_image_asset, variant_id)
-                if variant:
-                    target_asset.rendered_image_url = variant.url
-                    target_asset.image_url = variant.url # Main image is rendered one
+            variant = self._select_variant_in_asset(target_asset.image_asset, variant_id)
+            if variant:
+                target_asset.image_url = variant.url
                 
-                # Also check image_asset (sketch)?
-                if not variant:
-                    variant = self._select_variant_in_asset(target_asset.image_asset, variant_id)
-                    # If sketch, maybe don't update main image_url if rendered exists?
-                    # For now, let's assume we only select rendered variants for frames usually.
-        
-        self._save_data()
+        elif asset_type == "storyboard_frame":
+            variant = self._select_variant_in_asset(target_asset.rendered_image_asset, variant_id)
+            if variant:
+                target_asset.rendered_image_url = variant.url
+                target_asset.image_url = variant.url
+
+        self._save_after_asset_mutation(source)
         return script
 
     def delete_asset_variant(self, script_id: str, asset_id: str, asset_type: str, variant_id: str) -> Script:
@@ -3588,10 +3753,20 @@ class ComicGenPipeline:
         if not script:
             raise ValueError("Script not found")
             
-        target_asset = None
+        target_asset, source = self._find_asset_with_source(script, asset_id, asset_type)
+        if not target_asset:
+            if asset_type == "storyboard_frame":
+                target_asset = next((f for f in script.frames if f.id == asset_id), None)
+                source = "episode"
+            if not target_asset:
+                raise ValueError(f"Asset {asset_id} not found")
+
         if asset_type == "character":
-            target_asset = next((c for c in script.characters if c.id == asset_id), None)
-            if target_asset:
+            deleted = False
+            if hasattr(target_asset, 'reference_sheet') and target_asset.reference_sheet:
+                deleted = self._delete_variant_in_asset(target_asset.reference_sheet, variant_id)
+            
+            if not deleted:
                 if self._delete_variant_in_asset(target_asset.full_body_asset, variant_id):
                     # Sync legacy if needed
                     if target_asset.full_body_asset.selected_id:
@@ -3615,8 +3790,7 @@ class ComicGenPipeline:
                         target_asset.headshot_image_url = None
 
         elif asset_type == "scene":
-            target_asset = next((s for s in script.scenes if s.id == asset_id), None)
-            if target_asset and self._delete_variant_in_asset(target_asset.image_asset, variant_id):
+            if self._delete_variant_in_asset(target_asset.image_asset, variant_id):
                 if target_asset.image_asset.selected_id:
                     selected = next((v for v in target_asset.image_asset.variants if v.id == target_asset.image_asset.selected_id), None)
                     target_asset.image_url = selected.url if selected else None
@@ -3624,8 +3798,7 @@ class ComicGenPipeline:
                     target_asset.image_url = None
 
         elif asset_type == "prop":
-            target_asset = next((p for p in script.props if p.id == asset_id), None)
-            if target_asset and self._delete_variant_in_asset(target_asset.image_asset, variant_id):
+            if self._delete_variant_in_asset(target_asset.image_asset, variant_id):
                 if target_asset.image_asset.selected_id:
                     selected = next((v for v in target_asset.image_asset.variants if v.id == target_asset.image_asset.selected_id), None)
                     target_asset.image_url = selected.url if selected else None
@@ -3633,20 +3806,16 @@ class ComicGenPipeline:
                     target_asset.image_url = None
 
         elif asset_type == "storyboard_frame":
-            target_asset = next((f for f in script.frames if f.id == asset_id), None)
-            if target_asset:
-                if self._delete_variant_in_asset(target_asset.rendered_image_asset, variant_id):
-                    if target_asset.rendered_image_asset.selected_id:
-                        selected = next((v for v in target_asset.rendered_image_asset.variants if v.id == target_asset.rendered_image_asset.selected_id), None)
-                        target_asset.rendered_image_url = selected.url if selected else None
-                        target_asset.image_url = selected.url if selected else None
-                    else:
-                        target_asset.rendered_image_url = None
-                        # Don't clear image_url if it might fall back to sketch? 
-                        # For now, clear it if rendered is cleared.
-                        target_asset.image_url = None
+            if self._delete_variant_in_asset(target_asset.rendered_image_asset, variant_id):
+                if target_asset.rendered_image_asset.selected_id:
+                    selected = next((v for v in target_asset.rendered_image_asset.variants if v.id == target_asset.rendered_image_asset.selected_id), None)
+                    target_asset.rendered_image_url = selected.url if selected else None
+                    target_asset.image_url = selected.url if selected else None
+                else:
+                    target_asset.rendered_image_url = None
+                    target_asset.image_url = None
 
-        self._save_data()
+        self._save_after_asset_mutation(source)
         return script
 
     def update_model_settings(self, script_id: str, t2i_model: str = None, i2i_model: str = None, i2v_model: str = None, r2v_model: str = None, character_aspect_ratio: str = None, scene_aspect_ratio: str = None, prop_aspect_ratio: str = None, storyboard_aspect_ratio: str = None, image_model: str = None) -> Script:
@@ -3678,13 +3847,27 @@ class ComicGenPipeline:
         return script
 
     def _set_variant_favorite(self, image_asset: Any, variant_id: str, is_favorited: bool) -> bool:
-        """Helper to set favorite status of a variant. Returns True if found."""
-        if not image_asset or not image_asset.variants:
+        """Helper to set favorite status of a variant.
+        
+        Supports both schemas:
+          - ImageAsset:  .variants
+          - AssetUnit:   .image_variants
+        Returns True if found.
+        """
+        if not image_asset:
             return False
-        for v in image_asset.variants:
-            if v.id == variant_id:
-                v.is_favorited = is_favorited
-                return True
+        # Try AssetUnit schema
+        if hasattr(image_asset, 'image_variants'):
+            for v in (image_asset.image_variants or []):
+                if v.id == variant_id:
+                    v.is_favorited = is_favorited
+                    return True
+        # Try ImageAsset schema
+        if hasattr(image_asset, 'variants'):
+            for v in (image_asset.variants or []):
+                if v.id == variant_id:
+                    v.is_favorited = is_favorited
+                    return True
         return False
 
     def toggle_variant_favorite(self, script_id: str, asset_id: str, asset_type: str, variant_id: str, is_favorited: bool, generation_type: str = None) -> Script:
@@ -3692,43 +3875,48 @@ class ComicGenPipeline:
         script = self.scripts.get(script_id)
         if not script:
             raise ValueError("Script not found")
+            
+        target_asset, source = self._find_asset_with_source(script, asset_id, asset_type)
+        if not target_asset:
+            if asset_type == "storyboard_frame":
+                target_asset = next((f for f in script.frames if f.id == asset_id), None)
+                source = "episode"
+            if not target_asset:
+                raise ValueError(f"Asset {asset_id} not found")
         
         found = False
         if asset_type == "character":
-            target_asset = next((c for c in script.characters if c.id == asset_id), None)
-            if target_asset:
-                if generation_type == "full_body":
-                    found = self._set_variant_favorite(target_asset.full_body_asset, variant_id, is_favorited)
-                elif generation_type == "three_view":
-                    found = self._set_variant_favorite(target_asset.three_view_asset, variant_id, is_favorited)
-                elif generation_type == "headshot":
-                    found = self._set_variant_favorite(target_asset.headshot_asset, variant_id, is_favorited)
-                else:
-                    # Try all character assets
+            if generation_type == "full_body":
+                found = self._set_variant_favorite(target_asset.full_body_asset, variant_id, is_favorited)
+            elif generation_type == "three_view":
+                found = self._set_variant_favorite(target_asset.three_view_asset, variant_id, is_favorited)
+            elif generation_type == "headshot":
+                found = self._set_variant_favorite(target_asset.headshot_asset, variant_id, is_favorited)
+            else:
+                # Try reference_sheet first
+                if hasattr(target_asset, 'reference_sheet') and target_asset.reference_sheet:
+                    found = self._set_variant_favorite(target_asset.reference_sheet, variant_id, is_favorited)
+                
+                # Try all legacy character assets if not found
+                if not found:
                     found = self._set_variant_favorite(target_asset.full_body_asset, variant_id, is_favorited) or \
                             self._set_variant_favorite(target_asset.three_view_asset, variant_id, is_favorited) or \
                             self._set_variant_favorite(target_asset.headshot_asset, variant_id, is_favorited)
         
         elif asset_type == "scene":
-            target_asset = next((s for s in script.scenes if s.id == asset_id), None)
-            if target_asset:
-                found = self._set_variant_favorite(target_asset.image_asset, variant_id, is_favorited)
+            found = self._set_variant_favorite(target_asset.image_asset, variant_id, is_favorited)
         
         elif asset_type == "prop":
-            target_asset = next((p for p in script.props if p.id == asset_id), None)
-            if target_asset:
-                found = self._set_variant_favorite(target_asset.image_asset, variant_id, is_favorited)
+            found = self._set_variant_favorite(target_asset.image_asset, variant_id, is_favorited)
         
         elif asset_type == "storyboard_frame":
-            target_asset = next((f for f in script.frames if f.id == asset_id), None)
-            if target_asset:
-                found = self._set_variant_favorite(target_asset.rendered_image_asset, variant_id, is_favorited) or \
-                        self._set_variant_favorite(target_asset.image_asset, variant_id, is_favorited)
+            found = self._set_variant_favorite(target_asset.rendered_image_asset, variant_id, is_favorited) or \
+                    self._set_variant_favorite(target_asset.image_asset, variant_id, is_favorited)
         
         if not found:
             raise ValueError(f"Variant {variant_id} not found")
 
-        self._save_data()
+        self._save_after_asset_mutation(source)
         return script
 
     # ============================================================

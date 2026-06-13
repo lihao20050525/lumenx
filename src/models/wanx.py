@@ -562,20 +562,52 @@ class WanxModel(VideoGenModel):
         if extra_headers:
             headers.update(dict(extra_headers))
         
-        payload = {
-            "model": model_name,  # Use passed model name (wan2.5-i2v, wan2.6-i2v, or wan2.7-i2v)
-            "input": {
-                "prompt": prompt,
-                "img_url": img_url
-            },
-            "parameters": {
-                "duration": duration,
-                "prompt_extend": prompt_extend,
-                "watermark": watermark,
-                "audio": True,  # Auto-generate audio
-                "shot_type": shot_type  # single or multi (only works when prompt_extend=True)
+        if model_name.startswith("wan2.7-"):
+            media_list = []
+            if img_url:
+                media_list.append({
+                    "type": "first_frame",
+                    "url": img_url
+                })
+            if audio_url:
+                media_list.append({
+                    "type": "driving_audio",
+                    "url": audio_url
+                })
+            payload = {
+                "model": model_name,
+                "input": {
+                    "prompt": prompt,
+                    "media": media_list
+                },
+                "parameters": {
+                    "duration": duration,
+                    "prompt_extend": prompt_extend,
+                    "watermark": watermark,
+                    "shot_type": shot_type
+                }
             }
-        }
+            if not audio_url:
+                payload["parameters"]["audio"] = True
+        else:
+            payload = {
+                "model": model_name,  # Use passed model name (wan2.5-i2v, wan2.6-i2v, or wan2.7-i2v)
+                "input": {
+                    "prompt": prompt,
+                    "img_url": img_url
+                },
+                "parameters": {
+                    "duration": duration,
+                    "prompt_extend": prompt_extend,
+                    "watermark": watermark,
+                    "audio": True,  # Auto-generate audio
+                    "shot_type": shot_type  # single or multi (only works when prompt_extend=True)
+                }
+            }
+            # Add optional parameters
+            if audio_url:
+                payload["input"]["audio_url"] = audio_url
+                del payload["parameters"]["audio"]  # audio_url takes precedence
 
         # Wan2.7 uses ratio; older models use resolution
         if ratio:
@@ -586,9 +618,6 @@ class WanxModel(VideoGenModel):
         # Add optional parameters
         if negative_prompt:
             payload["input"]["negative_prompt"] = negative_prompt
-        if audio_url:
-            payload["input"]["audio_url"] = audio_url
-            del payload["parameters"]["audio"]  # audio_url takes precedence
         if seed:
             payload["parameters"]["seed"] = seed
         
@@ -675,19 +704,39 @@ class WanxModel(VideoGenModel):
         if extra_headers:
             headers.update(dict(extra_headers))
 
-        input_key = "reference_image_urls" if model_name.startswith("wan2.7-") else "reference_video_urls"
-        payload = {
-            "model": model_name,
-            "input": {
-                "prompt": prompt,
-                input_key: ref_video_urls
-            },
-            "parameters": {
-                "duration": duration,
-                "audio": audio,
-                "shot_type": shot_type
+        if model_name.startswith("wan2.7-"):
+            media_list = []
+            for url in ref_video_urls:
+                media_list.append({
+                    "type": "reference_image",
+                    "url": url
+                })
+            payload = {
+                "model": model_name,
+                "input": {
+                    "prompt": prompt,
+                    "media": media_list
+                },
+                "parameters": {
+                    "duration": duration,
+                    "audio": audio,
+                    "shot_type": shot_type
+                }
             }
-        }
+        else:
+            input_key = "reference_video_urls"
+            payload = {
+                "model": model_name,
+                "input": {
+                    "prompt": prompt,
+                    input_key: ref_video_urls
+                },
+                "parameters": {
+                    "duration": duration,
+                    "audio": audio,
+                    "shot_type": shot_type
+                }
+            }
 
         # Wan2.7 uses ratio; older models use size
         if ratio:
