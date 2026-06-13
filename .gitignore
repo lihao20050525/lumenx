@@ -133,6 +133,5 @@ docs/plans/*
 docs/agents/
 frontend/docs/
 
-ai_modifications.log
 .codebuddy/
 .qoder/
